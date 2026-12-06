@@ -130,6 +130,14 @@ def emit(dry_run: bool = False) -> int:
         print("No primitives found under core/venous/", file=sys.stderr)  # noqa: T201
         return 1
 
+    if dry_run:
+        namespaces = {ns for ns, _name, _impl in prims}
+        print(  # noqa: T201
+            f"[dry-run] Would harvest {len(prims)} primitives across "
+            f"{len(namespaces)} namespaces into {PKG_ROOT}; no files written."
+        )
+        return 0
+
     if PKG_ROOT.exists() and not dry_run:
         shutil.rmtree(PKG_ROOT)
     PKG_ROOT.mkdir(parents=True, exist_ok=True)

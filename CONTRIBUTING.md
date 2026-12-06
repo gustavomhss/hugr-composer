@@ -1,4 +1,4 @@
-# Contributing to HuGR Arsenal
+# Contributing to HuGR Composer
 
 > **Scope:** this guide teaches a first-time contributor how to land a
 > primitive, a tool, or a composition recipe without maintainer
@@ -12,20 +12,27 @@
 ## 1. Local dev setup (5 min)
 
 ```bash
-git clone https://github.com/humangr-labs/HuGR-Arsenal.git
-cd HuGR_Arsenal/skills/SKILL-001-fastapi-production
+git clone https://github.com/gustavomhss/hugr-composer.git
+cd hugr-composer
+uv sync --extra dev --locked
 
-python3.12 -m venv .venv
-.venv/bin/pip install --upgrade pip
-.venv/bin/pip install -r requirements-mcp.txt
-.venv/bin/pip install pytest pytest-asyncio aiosqlite httpx
+# Core contracts: editable source installation, locked runtime dependencies.
+uv run python -m engine.audit.contract_check
+uv run pytest engine/tests engine/promotion/tests
 
-# Verify the kit is healthy — 37/37 rules must pass before any PR.
-PYTHONPATH=. .venv/bin/python -m engine.audit.contract_check
+# Generated-app suites need the additional application/test dependencies.
+uv pip install -r requirements-apps.txt pytest-xdist pytest-json-report
+./ci.sh --no-pg
 ```
 
-Expected output ends with `37/37 contract items satisfied — ALL GREEN`.
-If not, stop and open an issue; do not land new work on a red tree.
+The contract runner must exit zero and end with `ALL GREEN`. Its live rule
+count is authoritative. Keep the engine tests explicit: the default pytest
+configuration collects `tests/`, not `engine/tests`.
+
+For an end-user installation, use `bash install.sh`. It installs a regular
+package with its own resources; source edits do not alter that installed copy.
+The Python package version reads `VERSION`. There is no external core checkout.
+
 
 ---
 
@@ -218,10 +225,9 @@ PYTHONPATH=. .venv/bin/python engine/discovery/compose_bench.py
 Run the full local gate:
 
 ```bash
-cd skills/SKILL-001-fastapi-production
 ./ci.sh --no-pg                # ~5 min; all suites must pass
 PYTHONPATH=. .venv/bin/python -m engine.audit.contract_check
-# 37/37 ALL GREEN
+# Exit zero; final marker: ALL GREEN
 ```
 
 Then in the PR description, cite CONTRACT.md's six fields:

@@ -1,0 +1,31 @@
+name: Set up Linux test environment
+description: Create an isolated Python environment for one Composer CI job.
+inputs:
+  python-version:
+    description: Python version used by the source test suites.
+    default: '3.12'
+runs:
+  using: composite
+  steps:
+    - uses: actions/setup-python@v5
+      with:
+        python-version: ${{ inputs.python-version }}
+        cache: pip
+        cache-dependency-path: |
+          pyproject.toml
+          requirements-mcp.txt
+          requirements-apps.txt
+          uv.lock
+    - name: Install dependencies in this job's venv
+      shell: bash
+      run: |
+        set -euo pipefail
+        CI_VENV="${GITHUB_WORKSPACE}/.venv"
+        python -m venv "${CI_VENV}"
+        "${CI_VENV}/bin/python" -m pip install --upgrade pip
+        "${CI_VENV}/bin/python" -m pip install \
+          -e '.[dev]' -r requirements-apps.txt \
+          pytest-xdist pytest-json-report
+        "${CI_VENV}/bin/python" -m pip check
+        echo "VENV=${CI_VENV}" >> "$GITHUB_ENV"
+        echo "${CI_VENV}/bin" >> "$GITHUB_PATH"

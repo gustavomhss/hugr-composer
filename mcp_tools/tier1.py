@@ -2,13 +2,13 @@
 
 Design per `/docs/research/DUAL_INDEX_DESIGN.md` §4.1 + ADR-0003. These
 are the eight MCP tools defined in this module and always loaded into
-the Claude session (primacy position 1). Everything else in the 201-tool
-catalog becomes tier-2 (deferred) reachable via `fastapi_meta_search`,
+the Claude session (primacy position 1). Other catalog entries become
+tier-2 (deferred) reachable via `fastapi_meta_search`,
 `fastapi_meta_list_bundle`, or session activation via
 `fastapi_meta_activate_bundle`.
 
 DO NOT add a ninth tier-1 tool in this module without a protocol-version
-bump. The cognition research (cap ≤ 8) + Anthropic's 30–50-tool
+bump. The cognition research (cap ≤ 8) + Anthropic's 30-50-tool
 degradation threshold are the load-bearing constraints.
 
 All eight return a uniform envelope:
@@ -149,11 +149,22 @@ def fastapi_meta_home() -> dict:
         "skills": skills_view,
         "landscape": landscape,
         "workflow": [
-            "1. fastapi_meta_scaffold(models={...}, owner_models={...}) — scaffold a fresh project (inspect your working directory first; the catalog map this tool returns does NOT include repo state)",
+            (
+                "1. fastapi_meta_scaffold(models={...}, owner_models={...}) — "
+                "scaffold a fresh project (inspect your working directory first; "
+                "the catalog map this tool returns does NOT include repo state)"
+            ),
             '2. fastapi_meta_search(query="...") — find a capability in the 207-tool catalog',
             "3. <one of the returned fastapi_<domain>_add_*> — emit the slice",
-            "4. fastapi_meta_audit() — verify the SKILL-KIT contract (not the emitted project; run pytest inside the scaffold for project-level validation)",
-            "5. fastapi_meta_verify() — 10-tier quality gate on the skill's primitive registry (also skill-kit scoped)",
+            (
+                "4. fastapi_meta_audit() — verify the SKILL-KIT contract (not the "
+                "emitted project; run pytest inside the scaffold for project-level"
+                " validation)"
+            ),
+            (
+                "5. fastapi_meta_verify() — 10-tier quality gate on the skill's "
+                "primitive registry (also skill-kit scoped)"
+            ),
         ],
     }
     return _envelope(
@@ -164,7 +175,10 @@ def fastapi_meta_home() -> dict:
         next_steps=[
             "Call fastapi_meta_scaffold if you're starting a fresh project.",
             "Call fastapi_meta_search(query) to find a specific capability by natural language.",
-            "Call fastapi_meta_describe(name) for the full schema of any tool / primitive / recipe.",
+            (
+                "Call fastapi_meta_describe(name) for the full schema of any tool "
+                "/ primitive / recipe."
+            ),
         ],
         t0=t0,
     )
@@ -331,7 +345,8 @@ def fastapi_meta_search(
             next_steps.append(f"Call {first['name']}(...) with the inputs required by its schema.")
         else:
             next_steps.append(
-                f"Compose with primitive {first['name']} — call fastapi_meta_describe('{first['name']}') for its Protocol + invariants."
+                f"Compose with primitive {first['name']} — "
+                f"call fastapi_meta_describe('{first['name']}') for its Protocol + invariants."
             )
         next_steps.append("Need more detail on any hit? call fastapi_meta_describe(name).")
     else:
@@ -389,8 +404,10 @@ def fastapi_meta_describe(name: str) -> dict:
                 what=f"primitive: {p['name']}",
                 result={"kind": "primitive", **p},
                 next_steps=[
-                    f"Import with: from core.venous.{p['namespace']}.{p['name']} import {p['name']}",
-                    f"Search for recipes composing {p['name']} via fastapi_meta_search(query='{p['name']}').",
+                    f"Import with: from core.venous.{p['namespace']}.{p['name']} "
+                    f"import {p['name']}",
+                    f"Search for recipes composing {p['name']} via "
+                    f"fastapi_meta_search(query='{p['name']}').",
                 ],
                 t0=t0,
             )
@@ -494,21 +511,27 @@ def fastapi_meta_scaffold(
         kwargs["shared_models"] = set(shared_models)
     if with_auth is not None:
         kwargs["with_auth"] = with_auth
-    # The change inventory is what the filesystem shows under output_dir afterwards, not generate_project's claim.
+    # The change inventory is what the filesystem shows under output_dir afterwards, not
+    # generate_project's claim.
     before = owned_envelope.snapshot(output_dir)
     try:
         res = generate_project(**kwargs)
     except Exception as exc:  # noqa: BLE001
         after = owned_envelope.snapshot(output_dir)
         seen = owned_envelope.changes(before, after)
-        # A ValueError that left no trace is a rejected input (unknown profile, bad shared_models), decided before any write.
+        # A ValueError that left no trace is a rejected input (unknown profile, bad
+        # shared_models), decided before any write.
         invalid_input = isinstance(exc, ValueError) and seen == []
         return _envelope(
             ok=False,
             code="scaffold-failed",
             owned=(
                 owned_envelope.owned(
-                    tool=TOOL, status="blocked", effects="none", code="INVALID_INPUT", producer_code="scaffold-failed"
+                    tool=TOOL,
+                    status=("blocked"),
+                    effects=("none"),
+                    code=("INVALID_INPUT"),
+                    producer_code=("scaffold-failed"),
                 )
                 if invalid_input
                 else owned_envelope.failed(
@@ -529,7 +552,8 @@ def fastapi_meta_scaffold(
         )
     seen = owned_envelope.changes(before, owned_envelope.snapshot(output_dir))
     if not seen:
-        # Nothing observed (or nothing observable) is not generation evidence, whatever generate_project returned.
+        # Nothing observed (or nothing observable) is not generation evidence, whatever
+        # generate_project returned.
         return _envelope(
             ok=False,
             code="scaffold-failed",
@@ -543,16 +567,25 @@ def fastapi_meta_scaffold(
             ),
             what="scaffold reported success but no file change could be observed",
             result={},
-            next_steps=["Inspect output_dir before retrying; the scaffold is not replayed automatically."],
+            next_steps=[
+                ("Inspect output_dir before retrying; the scaffold is not replayed automatically.")
+            ],
             t0=t0,
         )
     files = res.get("files_created") if isinstance(res, dict) else None
     files_count = len(files) if isinstance(files, list) else -1
     next_steps = [
         "Boot: python -m uvicorn app.main:app --port 8000 then GET /health.",
-        f"For auth (signup/login/MFA/RBAC/sessions) → CALL fastapi_auth(action='bundle', params={{'output_dir':'{output_dir}'}}).",
-        "For ONE auth feature only → fastapi_auth(action='<slice>', params={...}); use action='list' to see the tree.",
-        "For exactly-once / idempotency / webhooks / rate-limit → fastapi_meta_search(query='<need>', k=5).",
+        f"For auth (signup/login/MFA/RBAC/sessions) → CALL fastapi_auth(action='bundle', "
+        f"params={{'output_dir':'{output_dir}'}}).",
+        (
+            "For ONE auth feature only → fastapi_auth(action='<slice>', "
+            "params={...}); use action='list' to see the tree."
+        ),
+        (
+            "For exactly-once / idempotency / webhooks / rate-limit → "
+            "fastapi_meta_search(query='<need>', k=5)."
+        ),
         "When done, fastapi_meta_audit() validates the structural contract.",
     ]
     return _envelope(
@@ -799,10 +832,12 @@ def fastapi_meta_list_bundle(bundle_name: str, skill: str | None = None) -> dict
             "tools": tools_view,
         },
         next_steps=[
-            f"Call fastapi_meta_describe(name='{tools_view[0]['name']}') for details on the first tool."
+            f"Call fastapi_meta_describe(name='{tools_view[0]['name']}') "
+            "for details on the first tool."
             if tools_view
             else "Bundle is empty; try fastapi_meta_home() to pick another.",
-            f"Call fastapi_meta_activate_bundle(bundle_name='{bundle_name}') to surface these tools in tools/list.",
+            f"Call fastapi_meta_activate_bundle(bundle_name='{bundle_name}') "
+            "to surface these tools in tools/list.",
             "Call fastapi_meta_search(query=...) inside this bundle's domain to narrow further.",
         ],
         t0=t0,
@@ -840,8 +875,9 @@ MCP_TOOL_ACTIVATE_BUNDLE = {
 def fastapi_meta_activate_bundle(bundle_name: str, skill: str | None = None) -> dict:
     """Activate a bundle for the current session.
 
-    Uses a contextvars.ContextVar (see ``mcp_tools.discovery``) to track
-    active bundles per session. On session close, state resets.
+    Direct Python calls use a context-local active set. MCP registration
+    wraps this function with persistent per-client activation, which the
+    tools/list middleware reads across requests. A new client starts empty.
 
     Returns: envelope with result.activated_bundles list + total tool
     count surfaced in tools/list afterwards.

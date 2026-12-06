@@ -6,9 +6,12 @@ import json
 from pathlib import Path
 
 import pytest
+import yaml
 
 from engine.index.manifest import (
     CATALOG_PATH,
+    REGISTRY_PATH,
+    VENOUS_ROOT,
     ManifestError,
     _canonical_tool_name,
     _extract_intent,
@@ -33,14 +36,32 @@ def test_build_succeeds_and_produces_expected_counts() -> None:
     # federation handoff lands without re-shaping the test.
     assert m.counts["tools_total"] >= 150, f"too few tools: {m.counts['tools_total']}"
     assert m.counts["tools_local"] + m.counts["tools_federated"] == m.counts["tools_total"]
-    # Registry (engine/primitives_by_concern.yaml) is the authoritative source
-    # for `stable`. As of v1.0.0-rc.1 the registry carries 124 entries.
-    # Drift-floor: tests treat any count below the registry length as a
-    # collapse (likely a path-scan bug), not a bump above it.
+    # Registry membership must be exact; the production floor remains 124.
+    registry = yaml.safe_load(REGISTRY_PATH.read_text(encoding="utf-8"))["primitives"]
+    registered_names = {entry["name"] for entry in registry}
     stable = sum(1 for p in m.primitives if p.status == "stable")
     staged = sum(1 for p in m.primitives if p.status == "staged")
+    assert stable == len(registry)
+    assert {(p.namespace, p.name) for p in m.primitives if p.status == "stable"} == {
+        (entry["namespace"], entry["name"]) for entry in registry
+    }
     assert stable >= 124, f"stable-registered primitives collapsed: {stable}"
-    assert staged >= 150, f"staged primitive surface collapsed: {staged}"
+    # 890fcb0 moved the old staging pool to primitives/; df04cf8 synced the
+    # catalog. A historical staged>=150 floor therefore describes absent
+    # files. Compare real eligible sources, with synthetic staging coverage
+    # in test_manifest_recovery_contracts.py so an empty tree cannot hide a
+    # broken staging scanner.
+    staged_names = {
+        source.stem
+        for source in (VENOUS_ROOT / "_staging").glob("*/*/*.py")
+        if source.stem == source.parent.name
+        and source.stem[:1].isupper()
+        and "_" not in source.stem
+        and not source.parent.parent.name.startswith("_")
+        and source.stem not in registered_names
+    }
+    assert {p.name for p in m.primitives if p.status == "staged"} == staged_names
+    assert staged == len(staged_names)
     assert m.counts["primitives"] == stable + staged
     assert m.counts["recipes"] >= 250
     # Schema v2 hierarchical surface invariants.
@@ -208,7 +229,7 @@ def test_manifest_error_raised_on_duplicate_mcp_name(tmp_path: Path, monkeypatch
         )
         monkeypatch.setattr(mod, "TOOL_SCAN_ROOTS", (("fake", fake_root),))
         with pytest.raises(ManifestError, match="duplicate MCP_TOOL name"):
-            mod._scan_tools()
+            mod._scan_tools()  # noqa: SLF001 - exercise duplicate detection before model building
     finally:
         import shutil
 
@@ -229,7 +250,7 @@ def test_tier1_home_returns_landscape_envelope() -> None:
     assert len(r["result"]["landscape"]) == 10  # 10 domains
     # Schema v2 (ADR-0003): counts.tools_total replaces v1 counts.tools.
     assert r["result"]["counts"]["tools_total"] >= 150
-    # The hierarchical skills × bundles map is also surfaced at home.
+    # The hierarchical skill and bundle map is also surfaced at home.
     assert len(r["result"]["skills"]) >= 1
     assert r["result"]["skills"][0]["bundles"], "skill must expose bundles"
     assert r["next_steps"], "home must provide breadcrumbs"

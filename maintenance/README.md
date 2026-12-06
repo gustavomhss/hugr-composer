@@ -12,21 +12,21 @@
 
 | Domain | Crates | Status | Last Updated |
 |--------|--------|--------|--------------|
-| [Auth](auth.md) | 9 crates | ✅ Complete | 2026-09-04 |
-| [Billing](billing.md) | 1 crate | ✅ Complete | 2026-09-04 |
-| [Cache](cache.md) | 3 crates | ✅ Complete | 2026-09-04 |
-| [Compliance](compliance.md) | 1 crate | ✅ Complete | 2026-09-04 |
-| [Data](data.md) | 19 crates | ✅ Complete | 2026-09-04 |
-| [Events](events.md) | 13 crates | ✅ Complete | 2026-09-04 |
-| [Jobs](jobs.md) | 3 crates | ✅ Complete | 2026-09-04 |
-| [Observability](observability.md) | 15 crates | ✅ Complete | 2026-09-04 |
-| [Security](security.md) | 7 crates | ✅ Complete | 2026-09-04 |
-| [Resiliency](resiliency.md) | 18 crates | ✅ Complete | 2026-09-04 |
-| [Security](security.md) | 7 crates | ✅ Complete | 2026-09-04 |
-| [Flags](flags.md) | 1 crate | ✅ Complete | 2026-09-04 |
-| [LLM](llm.md) | 1 crate | ✅ Complete | 2026-09-04 |
-| [Cost](cost.md) | 1 crate | ✅ Complete | 2026-09-04 |
-| [Policy](policy.md) | 1 crate | ✅ Complete | 2026-09-04 |
+| [Auth](../docs/maintenance/auth.md) | 9 crates | ✅ Complete | 2026-09-04 |
+| [Billing](../docs/maintenance/billing.md) | 1 crate | ✅ Complete | 2026-09-04 |
+| [Cache](../docs/maintenance/cache.md) | 3 crates | ✅ Complete | 2026-09-04 |
+| [Compliance](../docs/maintenance/compliance.md) | 1 crate | ✅ Complete | 2026-09-04 |
+| [Data](../docs/maintenance/data.md) | 19 crates | ✅ Complete | 2026-09-04 |
+| [Events](../docs/maintenance/events.md) | 13 crates | ✅ Complete | 2026-09-04 |
+| [Jobs](../docs/maintenance/jobs.md) | 3 crates | ✅ Complete | 2026-09-04 |
+| [Observability](../docs/maintenance/observability.md) | 15 crates | ✅ Complete | 2026-09-04 |
+| [Security](../docs/maintenance/security.md) | 7 crates | ✅ Complete | 2026-09-04 |
+| [Resiliency](../docs/maintenance/resiliency.md) | 18 crates | ✅ Complete | 2026-09-04 |
+| [Security](../docs/maintenance/security.md) | 7 crates | ✅ Complete | 2026-09-04 |
+| [Flags](../docs/maintenance/flags.md) | 1 crate | ✅ Complete | 2026-09-04 |
+| [LLM](../docs/maintenance/llm.md) | 1 crate | ✅ Complete | 2026-09-04 |
+| [Cost](../docs/maintenance/cost.md) | 1 crate | ✅ Complete | 2026-09-04 |
+| [Policy](../docs/maintenance/policy.md) | 1 crate | ✅ Complete | 2026-09-04 |
 
 ---
 
@@ -83,90 +83,90 @@
 
 | Crate | Maintenance Skill |
 |-------|-------------------|
-| `AuthorizationCodeFlow` | [auth.md](auth.md#authorizationcodeflow) |
-| `CurrentPrincipal` | [auth.md](auth.md#currentprincipal) |
-| `RequestGuard` | [auth.md](auth.md#requestguard) |
-| `SessionStore` | [auth.md](auth.md#sessionstore) |
-| `TokenIntrospector` | [auth.md](auth.md#tokenintrospector) |
-| `TotpVerifier` | [auth.md](auth.md#totpverifier) |
-| `WebAuthnAuthenticator` | [auth.md](auth.md#webauthnauthenticator) |
-| `FeatureFlagCache` | [auth.md](auth.md#featureflagcache) |
-| `Billing` | [billing.md](billing.md) |
-| `KeyValueBucket` | [cache.md](cache.md#keyvaluebucket) |
-| `DistributedLock` | [cache.md](cache.md#distributedlock) |
-| `SessionCache` | [cache.md](cache.md#sessioncache) |
-| `Aggregate` | [data.md](data.md#aggregate) |
-| `AntiCorruptionLayer` | [data.md](data.md#anticorruptionlayer) |
-| `BoundedContext` | [data.md](data.md#boundedcontext) |
-| `ChangeDataCapture` | [data.md](data.md#changedatacapture) |
-| `ConfigBinding` | [data.md](data.md#configbinding) |
-| `DataMapper` | [data.md](data.md#datamapper) |
-| `DiContainer` | [data.md](data.md#dicontainer) |
-| `IdentityMap` | [data.md](data.md#identitymap) |
-| `LegalHold` | [data.md](data.md#legalhold) |
-| `LifetimeScope` | [data.md](data.md#lifetimescope) |
-| `MaterializedView` | [data.md](data.md#materializedview) |
-| `OptimisticConcurrency` | [data.md](data.md#optimisticconcurrency) |
-| `PiiClassification` | [data.md](data.md#piiclassification) |
-| `Repository` | [data.md](data.md#repository) |
-| `ShardedCounter` | [data.md](data.md#shardedcounter) |
-| `Specification` | [data.md](data.md#specification) |
-| `TransactionalBatch` | [data.md](data.md#transactionalbatch) |
-| `UnitOfWork` | [data.md](data.md#unitofwork) |
-| `ValueObject` | [data.md](data.md#valueobject) |
-| `CausalReorderBuffer` | [events.md](events.md#causalreorderbuffer) |
-| `DeadLetterRoute` | [events.md](events.md#deadletterroute) |
-| `DomainEvent` | [events.md](events.md#domainevent) |
-| `EventEnvelope` | [events.md](events.md#eventenvelope) |
-| `EventSourcedStore` | [events.md](events.md#eventsourcedstore) |
-| `EventStream` | [events.md](events.md#eventstream) |
-| `IdempotentConsumer` | [events.md](events.md#idempotentconsumer) |
-| `InboxDeduplicator` | [events.md](events.md#inboxdeduplicator) |
-| `PubSub` | [events.md](events.md#pubsub) |
-| `SagaOrchestrator` | [events.md](events.md#sagaorchestrator) |
-| `StreamSubject` | [events.md](events.md#streamsubject) |
-| `TopicBus` | [events.md](events.md#topicbus) |
-| `TransactionalOutbox` | [events.md](events.md#transactionaloutbox) |
-| `ActivityCall` | [jobs.md](jobs.md#activitycall) |
-| `DurableTimer` | [jobs.md](jobs.md#durabletimer) |
-| `WorkflowRun` | [jobs.md](jobs.md#workflowrun) |
-| `AccessLog` | [observability.md](observability.md#accesslog) |
-| `CardinalityGuard` | [observability.md](observability.md#cardinalityguard) |
-| `CorrelationContext` | [observability.md](observability.md#correlationcontext) |
-| `CorrelationId` | [observability.md](observability.md#correlationid) |
-| `ErrorSink` | [observability.md](observability.md#errorsink) |
-| `EventBus` | [observability.md](observability.md#eventbus) |
-| `HealthProbe` | [observability.md](observability.md#healthprobe) |
-| `HistogramBuckets` | [observability.md](observability.md#histogrambuckets) |
-| `LifecycleHook` | [observability.md](observability.md#lifecyclehook) |
-| `LlmTrace` | [observability.md](observability.md#llmtrace) |
-| `MetricMeter` | [observability.md](observability.md#metricmeter) |
-| `ResourceDescriptor` | [observability.md](observability.md#resourcedescriptor) |
-| `SamplingPolicy` | [observability.md](observability.md#samplingpolicy) |
-| `SemanticAttributes` | [observability.md](observability.md#semanticattributes) |
-| `StructuredLogger` | [observability.md](observability.md#structuredlogger) |
-| `TelemetryExporter` | [observability.md](observability.md#telemetryexporter) |
-| `Tracer` | [observability.md](observability.md#tracer) |
-| `ContentSecurityPolicy` | [security.md](security.md#contentsecuritypolicy) |
-| `CryptoEnvelope` | [security.md](security.md#cryptoenvelope) |
-| `CsrfGuard` | [security.md](security.md#csrfguard) |
-| `InputValidator` | [security.md](security.md#inputvalidator) |
-| `OutputEncoder` | [security.md](security.md#outputencoder) |
-| `PasswordHasher` | [security.md](security.md#passwordhasher) |
-| `SecretsVault` | [security.md](security.md#secretsvault) |
-| `SignatureVerifier` | [security.md](security.md#signatureverifier) |
-| `ContentSecurityPolicy` | [resiliency.md](resiliency.md#contentsecuritypolicy) |
-| `CryptoEnvelope` | [resiliency.md](resiliency.md#cryptoenvelope) |
-| `CsrfGuard` | [resiliency.md](resiliency.md#csrfguard) |
-| `InputValidator` | [resiliency.md](resiliency.md#inputvalidator) |
-| `OutputEncoder` | [resiliency.md](resiliency.md#outputencoder) |
-| `PasswordHasher` | [resiliency.md](resiliency.md#passwordhasher) |
-| `SecretsVault` | [resiliency.md](resiliency.md#secretsvault) |
-| `SignatureVerifier` | [resiliency.md](resiliency.md#signatureverifier) |
-| `FeatureFlagCache` | [flags.md](flags.md) |
-| `LlmTrace` | [llm.md](llm.md) |
-| `CostTracker` | [cost.md](cost.md) |
-| `PolicyEngine` | [policy.md](policy.md) |
+| `AuthorizationCodeFlow` | [auth.md](../docs/maintenance/auth.md#authorizationcodeflow) |
+| `CurrentPrincipal` | [auth.md](../docs/maintenance/auth.md#currentprincipal) |
+| `RequestGuard` | [auth.md](../docs/maintenance/auth.md#requestguard) |
+| `SessionStore` | [auth.md](../docs/maintenance/auth.md#sessionstore) |
+| `TokenIntrospector` | [auth.md](../docs/maintenance/auth.md#tokenintrospector) |
+| `TotpVerifier` | [auth.md](../docs/maintenance/auth.md#totpverifier) |
+| `WebAuthnAuthenticator` | [auth.md](../docs/maintenance/auth.md#webauthnauthenticator) |
+| `FeatureFlagCache` | [auth.md](../docs/maintenance/auth.md#featureflagcache) |
+| `Billing` | [billing.md](../docs/maintenance/billing.md) |
+| `KeyValueBucket` | [cache.md](../docs/maintenance/cache.md#keyvaluebucket) |
+| `DistributedLock` | [cache.md](../docs/maintenance/cache.md#distributedlock) |
+| `SessionCache` | [cache.md](../docs/maintenance/cache.md#sessioncache) |
+| `Aggregate` | [data.md](../docs/maintenance/data.md#aggregate) |
+| `AntiCorruptionLayer` | [data.md](../docs/maintenance/data.md#anticorruptionlayer) |
+| `BoundedContext` | [data.md](../docs/maintenance/data.md#boundedcontext) |
+| `ChangeDataCapture` | [data.md](../docs/maintenance/data.md#changedatacapture) |
+| `ConfigBinding` | [data.md](../docs/maintenance/data.md#configbinding) |
+| `DataMapper` | [data.md](../docs/maintenance/data.md#datamapper) |
+| `DiContainer` | [data.md](../docs/maintenance/data.md#dicontainer) |
+| `IdentityMap` | [data.md](../docs/maintenance/data.md#identitymap) |
+| `LegalHold` | [data.md](../docs/maintenance/data.md#legalhold) |
+| `LifetimeScope` | [data.md](../docs/maintenance/data.md#lifetimescope) |
+| `MaterializedView` | [data.md](../docs/maintenance/data.md#materializedview) |
+| `OptimisticConcurrency` | [data.md](../docs/maintenance/data.md#optimisticconcurrency) |
+| `PiiClassification` | [data.md](../docs/maintenance/data.md#piiclassification) |
+| `Repository` | [data.md](../docs/maintenance/data.md#repository) |
+| `ShardedCounter` | [data.md](../docs/maintenance/data.md#shardedcounter) |
+| `Specification` | [data.md](../docs/maintenance/data.md#specification) |
+| `TransactionalBatch` | [data.md](../docs/maintenance/data.md#transactionalbatch) |
+| `UnitOfWork` | [data.md](../docs/maintenance/data.md#unitofwork) |
+| `ValueObject` | [data.md](../docs/maintenance/data.md#valueobject) |
+| `CausalReorderBuffer` | [events.md](../docs/maintenance/events.md#causalreorderbuffer) |
+| `DeadLetterRoute` | [events.md](../docs/maintenance/events.md#deadletterroute) |
+| `DomainEvent` | [events.md](../docs/maintenance/events.md#domainevent) |
+| `EventEnvelope` | [events.md](../docs/maintenance/events.md#eventenvelope) |
+| `EventSourcedStore` | [events.md](../docs/maintenance/events.md#eventsourcedstore) |
+| `EventStream` | [events.md](../docs/maintenance/events.md#eventstream) |
+| `IdempotentConsumer` | [events.md](../docs/maintenance/events.md#idempotentconsumer) |
+| `InboxDeduplicator` | [events.md](../docs/maintenance/events.md#inboxdeduplicator) |
+| `PubSub` | [events.md](../docs/maintenance/events.md#pubsub) |
+| `SagaOrchestrator` | [events.md](../docs/maintenance/events.md#sagaorchestrator) |
+| `StreamSubject` | [events.md](../docs/maintenance/events.md#streamsubject) |
+| `TopicBus` | [events.md](../docs/maintenance/events.md#topicbus) |
+| `TransactionalOutbox` | [events.md](../docs/maintenance/events.md#transactionaloutbox) |
+| `ActivityCall` | [jobs.md](../docs/maintenance/jobs.md#activitycall) |
+| `DurableTimer` | [jobs.md](../docs/maintenance/jobs.md#durabletimer) |
+| `WorkflowRun` | [jobs.md](../docs/maintenance/jobs.md#workflowrun) |
+| `AccessLog` | [observability.md](../docs/maintenance/observability.md#accesslog) |
+| `CardinalityGuard` | [observability.md](../docs/maintenance/observability.md#cardinalityguard) |
+| `CorrelationContext` | [observability.md](../docs/maintenance/observability.md#correlationcontext) |
+| `CorrelationId` | [observability.md](../docs/maintenance/observability.md#correlationid) |
+| `ErrorSink` | [observability.md](../docs/maintenance/observability.md#errorsink) |
+| `EventBus` | [observability.md](../docs/maintenance/observability.md#eventbus) |
+| `HealthProbe` | [observability.md](../docs/maintenance/observability.md#healthprobe) |
+| `HistogramBuckets` | [observability.md](../docs/maintenance/observability.md#histogrambuckets) |
+| `LifecycleHook` | [observability.md](../docs/maintenance/observability.md#lifecyclehook) |
+| `LlmTrace` | [observability.md](../docs/maintenance/observability.md#llmtrace) |
+| `MetricMeter` | [observability.md](../docs/maintenance/observability.md#metricmeter) |
+| `ResourceDescriptor` | [observability.md](../docs/maintenance/observability.md#resourcedescriptor) |
+| `SamplingPolicy` | [observability.md](../docs/maintenance/observability.md#samplingpolicy) |
+| `SemanticAttributes` | [observability.md](../docs/maintenance/observability.md#semanticattributes) |
+| `StructuredLogger` | [observability.md](../docs/maintenance/observability.md#structuredlogger) |
+| `TelemetryExporter` | [observability.md](../docs/maintenance/observability.md#telemetryexporter) |
+| `Tracer` | [observability.md](../docs/maintenance/observability.md#tracer) |
+| `ContentSecurityPolicy` | [security.md](../docs/maintenance/security.md#contentsecuritypolicy) |
+| `CryptoEnvelope` | [security.md](../docs/maintenance/security.md#cryptoenvelope) |
+| `CsrfGuard` | [security.md](../docs/maintenance/security.md#csrfguard) |
+| `InputValidator` | [security.md](../docs/maintenance/security.md#inputvalidator) |
+| `OutputEncoder` | [security.md](../docs/maintenance/security.md#outputencoder) |
+| `PasswordHasher` | [security.md](../docs/maintenance/security.md#passwordhasher) |
+| `SecretsVault` | [security.md](../docs/maintenance/security.md#secretsvault) |
+| `SignatureVerifier` | [security.md](../docs/maintenance/security.md#signatureverifier) |
+| `ContentSecurityPolicy` | [resiliency.md](../docs/maintenance/resiliency.md#contentsecuritypolicy) |
+| `CryptoEnvelope` | [resiliency.md](../docs/maintenance/resiliency.md#cryptoenvelope) |
+| `CsrfGuard` | [resiliency.md](../docs/maintenance/resiliency.md#csrfguard) |
+| `InputValidator` | [resiliency.md](../docs/maintenance/resiliency.md#inputvalidator) |
+| `OutputEncoder` | [resiliency.md](../docs/maintenance/resiliency.md#outputencoder) |
+| `PasswordHasher` | [resiliency.md](../docs/maintenance/resiliency.md#passwordhasher) |
+| `SecretsVault` | [resiliency.md](../docs/maintenance/resiliency.md#secretsvault) |
+| `SignatureVerifier` | [resiliency.md](../docs/maintenance/resiliency.md#signatureverifier) |
+| `FeatureFlagCache` | [flags.md](../docs/maintenance/flags.md) |
+| `LlmTrace` | [llm.md](../docs/maintenance/llm.md) |
+| `CostTracker` | [cost.md](../docs/maintenance/cost.md) |
+| `PolicyEngine` | [policy.md](../docs/maintenance/policy.md) |
 
 ---
 

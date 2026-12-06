@@ -32,6 +32,7 @@ Bypassing via pytest.mark.skip is forbidden without a CHANGELOG note.
 from __future__ import annotations
 
 import json
+import shutil
 import subprocess
 import sys
 import time
@@ -70,7 +71,60 @@ def _python_bin() -> str:
     return str(venv_py) if venv_py.exists() else sys.executable
 
 
-def _cpu_subprocess(cmd: list[str]) -> float:
+@pytest.fixture
+def isolated_skill_root(tmp_path: Path) -> Path:
+    """Copy tracked sources before measuring a CLI that writes artifacts.
+
+    Each benchmark gets a separate tree. Git's file inventory excludes local
+    credentials and environments; the explicit exclusions also reject those
+    directories if they were accidentally tracked. Symlinks cannot escape the
+    source checkout. The original interpreter supplies the same dependencies.
+    """
+    source_root = SKILL_ROOT.resolve()
+    copied_root = tmp_path / "composer_source"
+    tracked = subprocess.check_output(
+        ["git", "ls-files", "-z"],
+        cwd=source_root,
+        text=True,
+    ).split("\0")
+    excluded = {
+        ".git",
+        ".venv",
+        "venv",
+        "__pycache__",
+        ".pytest_cache",
+        ".ruff_cache",
+        ".mypy_cache",
+        ".hypothesis",
+        "node_modules",
+    }
+    for relative in filter(None, tracked):
+        relative_path = Path(relative)
+        if excluded.intersection(relative_path.parts):
+            continue
+        if relative_path.name == ".env" or (
+            relative_path.name.startswith(".env.") and relative_path.name != ".env.example"
+        ):
+            continue
+        if relative_path.parts[0] in {"build", "dist"}:
+            continue
+        source = source_root / relative_path
+        if not source.resolve().is_relative_to(source_root):
+            raise ValueError(f"Source snapshot cannot follow an external symlink: {relative}")
+        destination = copied_root / relative_path
+        destination.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(source, destination)
+    return copied_root
+
+
+def _ledger_bytes() -> dict[str, bytes]:
+    return {
+        name: (SKILL_ROOT / "engine" / "promotion" / name).read_bytes()
+        for name in ("ledger.json", "LEDGER.md")
+    }
+
+
+def _cpu_subprocess(cmd: list[str], *, source_root: Path | None = None) -> float:
     """Return the subprocess's CPU time (user+sys seconds).
 
     Measures CPU time, NOT wall-clock. A performance-regression test must
@@ -85,18 +139,22 @@ def _cpu_subprocess(cmd: list[str]) -> float:
     subprocess took 153s wall but only 65s CPU (~= its idle wall-clock);
     classify took 142s wall / 43s CPU. The bounds below are CPU seconds.
 
-    Inherits the current env and overrides PYTHONPATH so imports resolve
-    against the skill tree. Fails the test if the subprocess errored.
+    Inherits the current env and overrides PYTHONPATH and cwd so imports
+    resolve against the selected source tree. Fails if the subprocess errored.
     """
     import os
     import tempfile
 
-    env = {**os.environ, "PYTHONPATH": str(SKILL_ROOT)}
-    with tempfile.TemporaryFile(mode="w+") as errf:
+    root = source_root if source_root is not None else SKILL_ROOT
+    env = {**os.environ, "PYTHONPATH": str(root)}
+    with (
+        tempfile.TemporaryFile(mode="w+") as outf,
+        tempfile.TemporaryFile(mode="w+") as errf,
+    ):
         proc = subprocess.Popen(
             cmd,
-            cwd=str(SKILL_ROOT),
-            stdout=subprocess.DEVNULL,
+            cwd=str(root),
+            stdout=outf,
             stderr=errf,
             env=env,
             text=True,
@@ -105,8 +163,12 @@ def _cpu_subprocess(cmd: list[str]) -> float:
         cpu = rusage.ru_utime + rusage.ru_stime
         rc = os.waitstatus_to_exitcode(status)
         if rc != 0:
+            outf.seek(0)
             errf.seek(0)
-            pytest.fail(f"subprocess failed ({rc}):\ncmd={cmd}\nstderr={errf.read()[-2000:]}")
+            pytest.fail(
+                f"subprocess failed ({rc}):\ncmd={cmd}\n"
+                f"stdout={outf.read()[-3000:]}\nstderr={errf.read()[-2000:]}"
+            )
     return cpu
 
 
@@ -124,18 +186,28 @@ def test_catalog_load_under_bound():
     )
 
 
-def test_classifier_run_under_bound():
+def test_classifier_run_under_bound(isolated_skill_root: Path):
     """Full ledger regeneration over the staged pool stays under the ceiling."""
-    elapsed = _cpu_subprocess([_python_bin(), "-m", "engine.promotion.classify"])
+    original_ledgers = _ledger_bytes()
+    elapsed = _cpu_subprocess(
+        [_python_bin(), "-m", "engine.promotion.classify"],
+        source_root=isolated_skill_root,
+    )
+    assert _ledger_bytes() == original_ledgers, "classifier benchmark changed canonical ledgers"
     assert elapsed < BOUND_CLASSIFIER_RUN, (
         f"classify took {elapsed:.3f}s (bound {BOUND_CLASSIFIER_RUN}s). "
         "Investigate signal scan or measurement hot path."
     )
 
 
-def test_ledger_render_under_bound():
+def test_ledger_render_under_bound(isolated_skill_root: Path):
     """Markdown render from ledger.json."""
-    elapsed = _cpu_subprocess([_python_bin(), "-m", "engine.promotion.ledger"])
+    original_ledgers = _ledger_bytes()
+    elapsed = _cpu_subprocess(
+        [_python_bin(), "-m", "engine.promotion.ledger"],
+        source_root=isolated_skill_root,
+    )
+    assert _ledger_bytes() == original_ledgers, "render benchmark changed canonical ledgers"
     assert elapsed < BOUND_LEDGER_RENDER, (
         f"ledger render took {elapsed:.3f}s (bound {BOUND_LEDGER_RENDER}s)."
     )
@@ -150,9 +222,23 @@ def test_contract_check_under_bound():
     )
 
 
-def test_manifest_verify_under_bound():
+def test_manifest_verify_under_bound(tmp_path: Path):
     """Two full catalog builds (verify mode) complete within bound."""
-    elapsed = _cpu_subprocess([_python_bin(), "-m", "engine.index.manifest", "verify"])
+    canonical_catalog = SKILL_ROOT / "engine" / "index" / "catalog.json"
+    original_catalog = canonical_catalog.read_bytes()
+    output_catalog = tmp_path / "catalog.json"
+    elapsed = _cpu_subprocess(
+        [
+            _python_bin(),
+            "-m",
+            "engine.index.manifest",
+            "verify",
+            "--out",
+            str(output_catalog),
+        ]
+    )
+    assert output_catalog.is_file(), "verify did not produce its requested catalog artifact"
+    assert canonical_catalog.read_bytes() == original_catalog, "verify changed canonical catalog"
     assert elapsed < BOUND_MANIFEST_VERIFY, (
         f"manifest verify took {elapsed:.3f}s (bound {BOUND_MANIFEST_VERIFY}s). "
         "Catalog-scan hot path may have regressed."

@@ -1,100 +1,126 @@
-name: install.sh — fresh Docker smoke
+name: Composer distribution — clean Linux install
 
-# B4.1 — validates that `install.sh` runs to completion in a hermetic
-# python:3.12-slim container.
-#
-# Live triggers (post 2026-05-28): nightly cron + workflow_dispatch only.
-# The earlier `push` / `pull_request` triggers on install-related paths
-# (`install.sh`, `pyproject.toml`, `VERSION`, `requirements-mcp.txt`)
-# were removed when GH Actions billing was blocked — see the comment
-# block under `on:` below. Until the self-hosted-runner migration lands,
-# install-touching PRs do NOT auto-smoke; reviewers must dispatch this
-# workflow manually (`gh workflow run install-docker.yml`) or run
-# `bash install.sh` locally before merge. Failure here still beats a
-# failure in a user's terminal — the cron run remains the persistent
-# safety net.
-
-# PARTIALLY DISABLED 2026-05-28: this workflow uses `container: image:
-# python:3.12-slim` on `ubuntu-latest`. With GH Actions minutes billing-blocked,
-# it dies in ~3s on every PR/push and pollutes PR checks. Migration to
-# self-hosted is non-trivial (mac runners don't all have Docker clean state).
-# Push + pull_request triggers removed (the PR-pollution sources); `schedule:`
-# kept because nightly cron runs fail silently in cron history and do NOT
-# appear on PR checks — keeping the B4.1 contract honest until migration.
+# Exercise both declared Python baselines in clean Linux containers. Build the
+# sdist and direct wheel, rebuild a wheel from the sdist, then install outside
+# the checkout. The real installer gets its own fresh venv and the same MCP test.
 on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
   schedule:
-    - cron: '23 4 * * *'   # 04:23 UTC nightly (silent fail until self-hosted)
+    - cron: '23 4 * * *'
   workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
 
 jobs:
   install-fresh-docker:
-    name: install.sh in python:3.12-slim
+    name: clean install (Python ${{ matrix.python }})
     runs-on: ubuntu-latest
-    timeout-minutes: 5
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - python: '3.11'
+            image: python:3.11-slim
+          - python: '3.12'
+            image: python:3.12-slim
     container:
-      image: python:3.12-slim
-    steps:
-      - name: Preflight (git only — python already in image)
+      image: ${{ matrix.image }}
+    defaults:
+      run:
         shell: bash
+    steps:
+      - name: Preflight
         run: |
           set -euo pipefail
           apt-get update -qq
           apt-get install -y --no-install-recommends git ca-certificates >/dev/null
-          git --version && python3 --version
+          python --version
 
       - uses: actions/checkout@v4
+
+      - name: Build source and wheel distributions
+        run: |
+          set -euo pipefail
+          python -m pip install --upgrade pip build
+          python -m build --sdist --wheel --outdir "${RUNNER_TEMP}/composer-dist"
+          python -m pip wheel --no-deps \
+            --wheel-dir "${RUNNER_TEMP}/composer-from-sdist" \
+            "${RUNNER_TEMP}/composer-dist/"*.tar.gz
+          python scripts/checks/check_distribution_artifacts.py \
+            --source "${GITHUB_WORKSPACE}" \
+            --sdist "${RUNNER_TEMP}/composer-dist/"*.tar.gz \
+            --wheel "${RUNNER_TEMP}/composer-dist/"*.whl \
+            --wheel "${RUNNER_TEMP}/composer-from-sdist/"*.whl
+
+      - name: Install rebuilt wheel into a fresh environment
+        run: |
+          set -euo pipefail
+          WHEEL_VENV="${RUNNER_TEMP}/composer-wheel-venv"
+          python -m venv "${WHEEL_VENV}"
+          "${WHEEL_VENV}/bin/python" -m pip install --upgrade pip
+          "${WHEEL_VENV}/bin/python" -m pip install "${RUNNER_TEMP}/composer-from-sdist/"*.whl
+          "${WHEEL_VENV}/bin/python" -m pip check
+          env -u PYTHONPATH "${WHEEL_VENV}/bin/python" \
+            "${GITHUB_WORKSPACE}/scripts/checks/smoke_installed_mcp.py" \
+            --checkout "${GITHUB_WORKSPACE}" \
+            --command "${WHEEL_VENV}/bin/hugr-composer" \
+            --check-bundle-failures \
+            > "${RUNNER_TEMP}/smoke-wheel.json"
+          cat "${RUNNER_TEMP}/smoke-wheel.json"
+
+      - name: Run install.sh in a second fresh environment
+        run: |
+          set -euo pipefail
+          INSTALLER_VENV="${RUNNER_TEMP}/composer-installer-venv"
+          INSTALL_DIR="${INSTALLER_VENV}" bash "${GITHUB_WORKSPACE}/install.sh"
+          "${INSTALLER_VENV}/bin/python" -m pip check
+          env -u PYTHONPATH "${INSTALLER_VENV}/bin/python" \
+            "${GITHUB_WORKSPACE}/scripts/checks/smoke_installed_mcp.py" \
+            --checkout "${GITHUB_WORKSPACE}" \
+            --command "${INSTALLER_VENV}/bin/hugr-composer" \
+            --check-bundle-failures \
+            > "${RUNNER_TEMP}/smoke-installer.json"
+          cat "${RUNNER_TEMP}/smoke-installer.json"
+
+      - name: Retain distributions and protocol evidence
+        if: always()
+        uses: actions/upload-artifact@v4
         with:
-          path: hugr-skills-src
+          name: composer-install-python-${{ matrix.python }}
+          path: |
+            ${{ runner.temp }}/composer-dist/*
+            ${{ runner.temp }}/composer-from-sdist/*
+            ${{ runner.temp }}/smoke-*.json
+          if-no-files-found: warn
 
-      - name: Run install.sh (hermetic)
-        shell: bash
+  kit-contract:
+    name: source kit contract + recorded benchmark
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: ./.github/actions/setup-linux
+      - name: Preserve source contract_check gate
         env:
-          INSTALL_DIR: /opt/hugr-skills
-          SKILL: fastapi-production
+          PYTHONPATH: .
+        run: '"${VENV}/bin/python" -m engine.audit.contract_check --quiet'
+      - name: Recorded benchmark remains readable and non-regressive
         run: |
-          set -euo pipefail
-          # Seed the install dir with the checkout — install.sh uses
-          # `git pull` which will warn-and-continue offline; the local
-          # copy is authoritative for CI.
-          mkdir -p "${INSTALL_DIR}"
-          cp -a hugr-skills-src/. "${INSTALL_DIR}/"
-          bash "${INSTALL_DIR}/install.sh"
-
-      - name: Smoke — MCP server imports and lists tools
-        shell: bash
-        env:
-          INSTALL_DIR: /opt/hugr-skills
-          SKILL_DIR: /opt/hugr-skills/skills/SKILL-001-fastapi-production
-        run: |
-          set -euo pipefail
-          PYTHONPATH="${SKILL_DIR}" "${SKILL_DIR}/.venv/bin/python" -c "
-          from mcp_tools.server import mcp
-          from mcp_tools.discovery import discover_and_register
-          n = discover_and_register(mcp)
-          assert n >= 100, f'expected >= 100 MCP tools, got {n}'
-          print(f'MCP discovery OK: {n} tools registered')
-          "
-
-      - name: Smoke — contract_check green
-        shell: bash
-        env:
-          SKILL_DIR: /opt/hugr-skills/skills/SKILL-001-fastapi-production
-        run: |
-          set -euo pipefail
-          cd "${SKILL_DIR}"
-          PYTHONPATH=. .venv/bin/python -m engine.audit.contract_check --quiet
-
-      - name: Smoke — benchmark score readable + non-regressive
-        shell: bash
-        env:
-          SKILL_DIR: /opt/hugr-skills/skills/SKILL-001-fastapi-production
-        run: |
-          set -euo pipefail
-          "${SKILL_DIR}/.venv/bin/python" - <<'PY'
-          import json, sys, pathlib
-          p = pathlib.Path("/opt/hugr-skills/skills/SKILL-001-fastapi-production/benchmarks/latest_score.json")
-          data = json.loads(p.read_text())
+          "${VENV}/bin/python" - <<'PY'
+          import json
+          from pathlib import Path
+          data = json.loads(Path("benchmarks/latest_score.json").read_text())
           overall = float(data["overall"])
-          assert overall >= 30.0, f"benchmark regressed: overall={overall} < 30 floor"
-          print(f"benchmark overall={overall:.2f} (methodology={data.get('methodology','?')})")
+          if overall < 30.0:
+              raise SystemExit(f"benchmark regressed: overall={overall} < 30 floor")
+          print(f"benchmark overall={overall:.2f} (methodology={data.get('methodology', '?')})")
           PY
