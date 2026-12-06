@@ -280,6 +280,22 @@ The full source gates exposed additional inconsistencies in the existing tree:
   together. Both original five-case runners passed. A separate negative control
   returned `False` for the third case and verified that each runner still visited
   all five cases and exited with status 1. Their assertions remain unchanged.
+- The classifier and Markdown-render performance cases wrote into the checkout,
+  replacing the 41-entry historical ledger with the current empty staging pool.
+  This contaminated the following contract audit's count check. Those two real
+  CLIs now run in independent temporary source snapshots, with the original
+  interpreter and dependencies. Copies are prepared outside the CPU measurement;
+  every time bound and the complete source audit remain unchanged. Assertions
+  verify that both original ledger files retain their bytes. Subprocess failures
+  now include stdout diagnostics as well as stderr. Manifest verification uses
+  its existing `--out` argument for a temporary catalog, retaining both real
+  builds and the original time bound without rewriting catalog provenance.
+- Two foreign-key regression cases read the first migration returned by an
+  unordered directory glob. On CI that selected the deliberately empty chain
+  root, `0001_initial.py`. They now read the generator's documented schema file,
+  `0002_baseline_schema.py`, and require it to exist. All column-type, phantom-FK
+  and multiword-FK assertions are retained. Both adversarial directory orders
+  and the complete eight-case FK suite passed.
 
 The independent source review closed with 991 passing engine/promotion cases
 and 9 existing skips, plus ten MCP behavior cases passing on both inspected SDK

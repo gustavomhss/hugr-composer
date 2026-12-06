@@ -20,7 +20,6 @@ from __future__ import annotations
 
 import subprocess
 import sys
-import tempfile
 from pathlib import Path
 
 import pytest
@@ -35,7 +34,7 @@ _SKILL_ROOT = Path(__file__).resolve().parent.parent
 def _gen(tmp_path: Path, **kwargs) -> Path:
     """Call generate_project and return the project dir."""
     sys.path.insert(0, str(_SKILL_ROOT))
-    from generators.orchestrator import generate_project  # noqa: PLC0415
+    from generators.orchestrator import generate_project
 
     project_dir = tmp_path / "proj"
     result = generate_project(output_dir=str(project_dir), **kwargs)
@@ -43,9 +42,17 @@ def _gen(tmp_path: Path, **kwargs) -> Path:
     return project_dir
 
 
+def _baseline_migration_source(project_dir: Path) -> str:
+    """Read the schema migration; 0001_initial.py is only the no-op chain root."""
+    migration = project_dir / "alembic" / "versions" / "0002_baseline_schema.py"
+    assert migration.is_file(), "Baseline schema migration 0002_baseline_schema.py not generated"
+    return migration.read_text(encoding="utf-8")
+
+
 # ---------------------------------------------------------------------------
 # (a) Phantom-table regression: non-model *_id field stays plain column
 # ---------------------------------------------------------------------------
+
 
 class TestPhantomTablePrevented:
     """A *_id field whose stem is NOT a known model must NOT become a ForeignKey."""
@@ -71,7 +78,7 @@ class TestPhantomTablePrevented:
             "there is no Tracking model in this project"
         )
         # Must have a String column
-        assert 'tracking_id: Mapped[str] = mapped_column(String(255))' in model_src, (
+        assert "tracking_id: Mapped[str] = mapped_column(String(255))" in model_src, (
             f"tracking_id should be a plain String column.\nGot:\n{model_src}"
         )
 
@@ -93,9 +100,7 @@ class TestPhantomTablePrevented:
         assert 'ForeignKey("microchips.id"' not in model_src, (
             "microchip_id must not become ForeignKey — no Microchip model exists"
         )
-        assert "String(255)" in model_src, (
-            "microchip_id should stay a String column"
-        )
+        assert "String(255)" in model_src, "microchip_id should stay a String column"
 
     def test_phantom_migration_has_no_phantom_fk(self, tmp_path: Path) -> None:
         """The baseline migration for a non-FK *_id field must also avoid phantom FKs."""
@@ -110,13 +115,10 @@ class TestPhantomTablePrevented:
             with_otel=False,
             with_prometheus=False,
         )
-        migration_files = list((project_dir / "alembic" / "versions").glob("*.py"))
-        assert migration_files, "No migration file generated"
-        migration_src = migration_files[0].read_text()
+        migration_src = _baseline_migration_source(project_dir)
 
         assert 'ForeignKey("trackings.id"' not in migration_src, (
-            "Migration must not emit ForeignKey('trackings.id') — "
-            "no Tracking model exists"
+            "Migration must not emit ForeignKey('trackings.id') — no Tracking model exists"
         )
         # Should emit a plain String column instead
         assert '"tracking_id", sa.String' in migration_src, (
@@ -127,6 +129,7 @@ class TestPhantomTablePrevented:
 # ---------------------------------------------------------------------------
 # (b) Multiword-model regression: FK target matches actual __tablename__
 # ---------------------------------------------------------------------------
+
 
 class TestMultiwordModelFKMatch:
     """A *_id FK to a multiword model must use the same table name as that model."""
@@ -194,9 +197,7 @@ class TestMultiwordModelFKMatch:
             with_otel=False,
             with_prometheus=False,
         )
-        migration_files = list((project_dir / "alembic" / "versions").glob("*.py"))
-        assert migration_files, "No migration file generated"
-        migration_src = migration_files[0].read_text()
+        migration_src = _baseline_migration_source(project_dir)
 
         assert '"vaccinelots.id"' in migration_src, (
             f"Migration FK must target 'vaccinelots.id'.\nGot:\n{migration_src}"
@@ -235,6 +236,7 @@ class TestMultiwordModelFKMatch:
 # ---------------------------------------------------------------------------
 # (c) End-to-end: emitted project pytest passes (no NoReferencedTableError)
 # ---------------------------------------------------------------------------
+
 
 class TestEmittedProjectPytest:
     """The emitted project's own pytest suite must pass after the FK fix.
