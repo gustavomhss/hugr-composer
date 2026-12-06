@@ -432,7 +432,14 @@ def classify_all() -> Ledger:
     staged_total = 0
     quarantined_total = 0
 
-    for ns_dir in sorted(root.iterdir()):
+    # A clean checkout or wheel can have no staging pool: Git does not retain
+    # empty directories. Invalid paths and permission failures remain errors.
+    try:
+        namespaces = sorted(root.iterdir())
+    except FileNotFoundError:
+        namespaces = []
+
+    for ns_dir in namespaces:
         if not ns_dir.is_dir():
             continue
         is_quarantined = ns_dir.name == "_quarantine"

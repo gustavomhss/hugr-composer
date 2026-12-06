@@ -232,7 +232,7 @@ jobs:
         env: { PYTHONPATH: . }
         run: "${VENV}/bin/python -m pytest engine/tests/ -q --tb=short -n 4 --dist loadfile"
 
-  # --- Generated-output quality gate (HEAVY; pytest-collectable) -------------
+  # --- Generated-output quality gate (HEAVY) --------------------------------
   # Exercises the EMITTED app + generators: spec-compliance, generated-quality,
   # security-of-generated-code, bandit/deps, full-integration, http-smoke,
   # lint-of-generated, alembic chain, FK regression, concurrent, stress,
@@ -247,6 +247,14 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: ./.github/actions/setup-linux
+      # These runners aggregate (ok, detail) results and exit nonzero on failure.
+      # Running each once avoids pytest collecting both helpers and wrappers.
+      - name: Full integration script runner
+        env: { PYTHONPATH: . }
+        run: '"${VENV}/bin/python" tests/test_full_integration.py'
+      - name: HTTP smoke script runner
+        env: { PYTHONPATH: . }
+        run: '"${VENV}/bin/python" tests/test_http_smoke.py'
       - name: Generated-output quality suites
         env: { PYTHONPATH: . }
         run: |
@@ -255,9 +263,8 @@ jobs:
             tests/test_spec_compliance.py \
             tests/test_generated_quality.py \
             tests/test_security_generated.py \
+            tests/test_gen_security_scan.py \
             tests/test_bandit_deps.py \
-            tests/test_full_integration.py \
-            tests/test_http_smoke.py \
             tests/test_lint_generated.py \
             tests/test_alembic_chain_root.py \
             tests/test_fk_regression.py \

@@ -250,6 +250,36 @@ The full source gates exposed additional inconsistencies in the existing tree:
   creating bytecode and potentially executing import side effects. Planning
   now exits before route inspection and cache writes. Negative tests use an
   application with an observable import side effect and verify unchanged files.
+- The generated dependency-audit CLI used nine `print()` calls, including raw
+  subprocess output, contrary to the existing SEC-08 gate. It now uses configured
+  logging for controlled diagnostics and retains detailed findings in the JSON
+  report. Missing lockfiles, missing executables, execution errors and nonzero
+  audit results remain explicit failures. The gate is unchanged; seven direct
+  CLI regressions are included in the generated-output CI job.
+- The golden generation fixture still described the output before the six
+  `output_dir` corrections in base commit `95f8c4d`. An A/B reconstruction using
+  `e6d8798fd342f4a4d913cd9817c81a2a15376213` and that base produced 111 versus 117
+  project files. All 111 shared files were byte-identical. The six recovered
+  outputs are `pre-commit-config.yaml`, `.github/dependabot.yml`, `trivy.yaml`,
+  `scripts/audit_deps.py`, `provenance.json` and `LICENSES.md`. The 48-line audit
+  script explains the historical Python count/LOC change from 79/5,789 to
+  80/5,837. The logging repair adds six lines, yielding 117 files, 80 Python
+  files and 5,843 Python lines. An independent reviewer recomputed the final
+  tree: 25 routes, three models and three migrations are unchanged. The test
+  still requires exact equality; no tolerance, exclusion or assertion changes.
+- Ruff 0.17.6 identified nested async contexts in the installed smoke helper.
+  They are combined structurally, preserving cancellation order and the outer
+  timeout. No suppression or lint-policy change was added.
+- Promotion classification assumed an existing staging directory even though
+  Git does not retain empty directories. A missing pool now produces an empty
+  classification. A path that is a file or cannot be read still raises its
+  concrete error; tests distinguish all three conditions.
+- Full-integration and HTTP smoke files each contain five tuple-returning
+  runner cases plus five assertive pytest wrappers. The quality job now invokes
+  each file's strict `main()` once, instead of collecting helpers and wrappers
+  together. Both original five-case runners passed. A separate negative control
+  returned `False` for the third case and verified that each runner still visited
+  all five cases and exited with status 1. Their assertions remain unchanged.
 
 The independent source review closed with 991 passing engine/promotion cases
 and 9 existing skips, plus ten MCP behavior cases passing on both inspected SDK

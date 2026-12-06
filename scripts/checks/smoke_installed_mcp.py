@@ -377,14 +377,16 @@ async def smoke(command: Path, kit: Path) -> dict:
         # Keep the timeout outside both async contexts so cancellation unwinds
         # the session before the transport's shielded process cleanup.
         with anyio.fail_after(120):
-            async with stdio_client(params) as (reader, writer):
-                async with ClientSession(
+            async with (
+                stdio_client(params) as (reader, writer),
+                ClientSession(
                     reader,
                     writer,
                     read_timeout_seconds=30.0,
                     message_handler=capture_protocol_error,
-                ) as session:
-                    result = await exercise(session, project, kit)
+                ) as session,
+            ):
+                result = await exercise(session, project, kit)
         result["modern_stdio"] = await exercise_modern_stdio(
             command, kit, work, capture_protocol_error
         )
