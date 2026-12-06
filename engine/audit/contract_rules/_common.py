@@ -13,37 +13,23 @@ Holds the constants + dataclass + helpers every phase module needs:
 
 Per WP-16 §3 + invariant I12: ``_common`` is the only module imported by
 every ``phase*`` module; phase modules never import each other.
-
-M3.1 consumer flip: the ``Rule`` dataclass + the ``_exists`` / ``_grep_count``
-path helpers are no longer defined here — they are lifted into the shared
-platform framework ``hugr_core.audit`` (the vocabulary-free §B audit harness)
-and RE-EXPORTED below so the 16 phase/``r_*`` predicate modules keep their
-``from ._common import Rule, _exists, _grep_count`` imports UNCHANGED. The §B
-RULES + predicates stay skill-side; only the generic harness moves. Behavior-
-preserving: ``_exists`` is wrapped to pass ``rel_to=REPO_ROOT`` so the printed
-``ok: <relpath>`` text stays byte-identical to the pre-lift local helper.
-The semver regex + the ``SKILL_ROOT``/``REPO_ROOT`` anchors stay skill-side.
 """
 
 from __future__ import annotations
 
+import subprocess
+from collections.abc import Callable
+from dataclasses import dataclass
 from pathlib import Path
 
-from hugr_core.audit import Rule, exists
-from hugr_core.audit import grep_count as _grep_count
-from hugr_core.layout import resolve_roots
-
-__all__ = ["Rule", "REPO_ROOT", "SKILL_ROOT", "_SEMVER_RE", "_exists", "_grep_count"]
-
-# The two filesystem anchors every rule resolves against — SKILL_ROOT (the dir
-# holding engine/) and REPO_ROOT (the git repo root) — now provided by the
-# shared platform framework, hugr-core. ``resolve_roots`` walks up from this
-# file to the skill root and derives the repo root, handling both the standalone
-# skill repo and the Arsenal monorepo layouts. This monorepo-vs-standalone
-# detection originated here in _common.py during the v1.0 extraction and was
-# promoted into hugr_core.layout in the Phase 2 beachhead (core-v0.1.0); this
-# module is now the first consumer of the framework core, proving the plug.
-SKILL_ROOT, REPO_ROOT = resolve_roots(__file__)
+# SKILL_ROOT is the dir that holds engine/ — always parents[3] of this file
+# (engine/audit/contract_rules/_common.py), in both repo layouts.
+SKILL_ROOT = Path(__file__).resolve().parents[3]
+# Layout detection: in the Arsenal monorepo the skill lives under
+# <repo>/skills/SKILL-001-fastapi-production/, so REPO_ROOT is one level above
+# skills/. In a standalone skill repo (v1.0 extraction) the skill IS the repo
+# root, so REPO_ROOT == SKILL_ROOT. Detect by whether the parent dir is skills/.
+REPO_ROOT = SKILL_ROOT.parent.parent if SKILL_ROOT.parent.name == "skills" else SKILL_ROOT
 
 # Official semver 2.0.0 regex body (no anchors).
 # Source: https://semver.org/#is-there-a-suggested-regular-expression-regex-to-check-a-semver-string
@@ -62,11 +48,26 @@ _SEMVER_RE = (
 )
 
 
-def _exists(path: Path, *, min_bytes: int = 0) -> tuple[bool, str]:
-    """Skill-side wrapper over ``hugr_core.audit.exists``.
+@dataclass(frozen=True)
+class Rule:
+    item: str  # "B0.5"
+    phase: int  # 0..7
+    description: str  # short human label
+    check: Callable[[], tuple[bool, str]]  # -> (ok, message)
 
-    The lifted helper is path-agnostic (no skill globals); we bind
-    ``rel_to=REPO_ROOT`` here so the printed ``ok: <relpath>`` text stays
-    byte-identical to the pre-lift local helper.
-    """
-    return exists(path, min_bytes=min_bytes, rel_to=REPO_ROOT)
+
+def _exists(path: Path, *, min_bytes: int = 0) -> tuple[bool, str]:
+    if not path.exists():
+        return False, f"missing: {path}"
+    if min_bytes and path.stat().st_size < min_bytes:
+        return False, f"too small ({path.stat().st_size}B < {min_bytes}B): {path}"
+    return True, f"ok: {path.relative_to(REPO_ROOT)}"
+
+
+def _grep_count(pattern: str, paths: list[Path]) -> int:
+    cmd = ["grep", "-rlE", pattern, *[str(p) for p in paths]]
+    try:
+        out = subprocess.run(cmd, capture_output=True, text=True, check=False)
+        return len([line for line in out.stdout.splitlines() if line])
+    except FileNotFoundError:
+        return 0

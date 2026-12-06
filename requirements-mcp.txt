@@ -1,40 +1,4 @@
-# SKILL-001 MCP Server — runtime dependencies
-#
-# These are the packages required to:
-#   1. Run the MCP server (fastmcp, pydantic)
-#   2. Run all adapt tools (pydantic, fastapi for type-checking stubs)
-#   3. Run the audit + test suite
-#
-# Generated projects bring their own requirements.txt at generation time.
-
-# MCP protocol server (MCP 2026-07-28 protocol)
-fastmcp>=4.0.0b2
-mcp>=2.0.0
-
-# Data validation (used by all adapt tool ToolInput / ToolResult contracts)
-pydantic>=2.10.0
-
-# FastAPI stubs used by adapt tools that inspect generated FastAPI code
-# Starlette 1.x breaks FastAPI <0.116 (on_startup removed). Pin to compatible version.
-fastapi>=0.115.0
-starlette>=0.40.0
-
-# HTTP client (used by adapt/extend/realtime/add_webhook_sender,
-# adapt/operate/error_rate_analyzer, and generated project code)
-httpx>=0.28.0
-
-# SQLAlchemy (used by adapt tools that generate / inspect SQLAlchemy models)
-sqlalchemy[asyncio]>=2.0.36
-
-# Alembic (used by adapt tools that generate Alembic migrations)
-alembic>=1.14.0
-
-# YAML parser (primitives_by_concern.yaml + promotion pipeline + audit rules)
-PyYAML>=6.0.0
-
-# HuGR platform framework core (the IMPORTED core — distinct from the auth
-# authority service this skill talks to over HTTP). Pinned by git-ref to a
-# core-v* tag; pip installs ONLY the hugr-core subpackage of the Arsenal repo,
-# so auth/deploy/docs never enter this skill's dependency closure. First
-# consumer: engine/audit/contract_rules/_common.py (layout resolution).
-hugr-core @ git+https://github.com/humangr-labs/HuGR-Arsenal@23b65fb339bb29d9362d638c8547a8f627ea45cc#subdirectory=hugr-core
+# Contributor compatibility entry point. Run from the repository root.
+# Runtime dependencies have one authoritative definition: pyproject.toml.
+# Normal users install the package with install.sh or uv tool install.
+-e .

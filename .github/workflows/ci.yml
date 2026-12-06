@@ -1,20 +1,8 @@
-name: CI (self-hosted, parallel)
+name: CI (Linux, parallel)
 
-# Parallel CI on self-hosted runners (Gustavo's mac). The skill IS the repo
-# root here (standalone extraction), so every command runs from the checkout
-# root with PYTHONPATH=. — no monorepo skill subdir prefix.
-#
-# This splits the suite into independent JOBS that run concurrently across
-# multiple persistent runner instances on the same mac → ~max(job) instead of
-# sum(steps). All runners share one venv at $HOME/.hugr-ci-venv (built once by
-# the `setup` job, reused — runners are persistent).
-#
-# Dependency install mirrors the two-file split this repo uses:
-#   - requirements-mcp.txt  (MCP server + adapt-tool contracts + audit)
-#   - requirements-apps.txt (app-runtime extras: strawberry, sqladmin, arq,
-#                            slowapi, ... — without it boot/unit fail)
-#
-# Local Postgres on :5432 (user/pass/db = skill/skill/skill_e2e) for the pg jobs.
+# Each Linux job creates its own .venv. Only downloaded packages are cached;
+# virtual environments and database state are never shared between jobs.
+# Source suites keep the existing test groups and their failure gates.
 
 on:
   push:
@@ -27,63 +15,27 @@ on:
   schedule:
     - cron: '0 7 * * *'   # nightly full run (07:00 UTC)
 
+permissions:
+  contents: read
+
 concurrency:
-  # Fixed group (NOT per-ref): only one CI run at a time on the shared single
-  # runner pool. A new run cancels the prior — newest wins, never piles up.
-  group: "ci-skill-001-selfhosted"
+  group: ${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
 
 env:
-  VENV: /Users/gustavoschneiter/.hugr-ci-venv
   SECRET_KEY: ci-test-secret-key-must-be-32-chars-long!!!
   MFA_FERNET_KEY: L7gvXDh2v6syV65J0-iwLQMTYbVavNXO2vuXgntcFBo=
   RATE_LIMITING_ENABLED: 'false'
   ENVIRONMENT: local
 
 jobs:
-  # --- Shared venv build (idempotent; persistent runners reuse it) ----------
-  setup:
-    name: setup (shared venv)
-    runs-on: [self-hosted, macos, local]
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          fetch-depth: 0
-      - name: Ensure shared venv
-        run: |
-          set -euo pipefail
-          REQ_HASH=$(cat requirements-mcp.txt requirements-apps.txt | shasum | awk '{print $1}')
-          TEST_EXTRAS="pytest pytest-xdist pytest-json-report ruff"
-          REQ_HASH="${REQ_HASH} $(echo "$TEST_EXTRAS" | shasum | awk '{print $1}')"
-          STAMP="${VENV}/.req_hash"
-          if [ ! -x "${VENV}/bin/python" ] || [ "$(cat "$STAMP" 2>/dev/null)" != "$REQ_HASH" ]; then
-            echo "Building shared venv at ${VENV}"
-            /usr/local/bin/python3.12 -m venv "${VENV}" || python3.12 -m venv "${VENV}"
-            "${VENV}/bin/pip" install --quiet --upgrade pip
-            "${VENV}/bin/pip" install --quiet -r requirements-mcp.txt
-            "${VENV}/bin/pip" install --quiet -r requirements-apps.txt
-            # Test-runner extras not pulled in by the two requirements files.
-            # pytest-json-report is REQUIRED by engine.bench.blind.judge
-            # (boots emitted apps); without it the judge exits 4 (usage error).
-            "${VENV}/bin/pip" install --quiet $TEST_EXTRAS
-            echo "$REQ_HASH" > "$STAMP"
-          else
-            echo "Shared venv up to date (req hash $REQ_HASH)"
-          fi
-
   # --- Change detector: gate the heavy tool/app suites by path ---------------
-  # The heavy suites (unit/boot/boot-chains/integration/postgres-behavior)
-  # exercise the TOOLS and the emitted APP. Changes confined to dev-time engine
-  # machinery (engine/**), docs, *.md, or skill.toml don't touch any of that, so
-  # those suites are skipped for such PRs — the always-on `gates` job
-  # (contract_check + property + p0 regression) is the engine safety net.
-  # FAIL-SAFE: non-PR events (push to main / schedule / manual) and any
-  # undetermined diff base run EVERYTHING; anything outside the light set
-  # (deps, tests/, .github/, adapt/, app/, ...) flips heavy=true.
+  # Only narrative/docs changes skip the generated-app suites. Runtime engine
+  # code, package metadata/data, lockfiles, installers and CI changes run them.
+  # Non-PR events and undetermined diff bases also run every suite.
   changes:
     name: detect changes
-    needs: setup
-    runs-on: [self-hosted, macos, local]
+    runs-on: ubuntu-latest
     outputs:
       heavy: ${{ steps.detect.outputs.heavy }}
     steps:
@@ -110,27 +62,26 @@ jobs:
             echo "::warning::cannot determine diff base → heavy=true (fail-safe full suite)"
             exit 0
           fi
-          CHANGED=$(git diff --name-only --diff-filter=ACMR "$BASE" HEAD)
+          CHANGED=$(git diff --name-only --diff-filter=ACMRD "$BASE" HEAD)
           echo "changed files:"; echo "$CHANGED"
-          # LIGHT set = dev-time engine machinery + narrative/metadata only.
-          # Everything else is HEAVY (fail-safe default).
-          HEAVY_HITS=$(echo "$CHANGED" | grep -vE '^(engine/|docs/|skill\.toml$)' | grep -vE '\.md$' || true)
+          # Only docs are light; package resources may change runtime behavior.
+          HEAVY_HITS=$(echo "$CHANGED" | grep -vE '^(docs/|[^/]+\.md$)' || true)
           if [ -n "$HEAVY_HITS" ]; then
             echo "heavy=true" >> "$GITHUB_OUTPUT"
             echo "heavy paths touched → full suite:"; echo "$HEAVY_HITS"
           else
             echo "heavy=false" >> "$GITHUB_OUTPUT"
-            echo "engine/docs-only change → skipping heavy tool/app suites (gates still runs)"
+            echo "docs-only change → skipping heavy tool/app suites (gates still runs)"
           fi
 
   # --- Lint (ruff, scoped to PR diff) ---------------------------------------
   lint:
     name: lint
-    needs: setup
-    runs-on: [self-hosted, macos, local]
+    runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
         with: { fetch-depth: 0 }
+      - uses: ./.github/actions/setup-linux
       - name: Lint (ruff check + format, scoped to PR diff)
         run: |
           set -euo pipefail
@@ -150,10 +101,7 @@ jobs:
           #   - *.protocol.py — type-protocol stubs (N999 + F821 by design)
           PYF=$(echo "$CHANGED" | grep '\.py$' | grep -vE '\.venv|/emitted/|core/venous/_staging/|core/venous/_extracted/|\.protocol\.py$' || true)
           if [ -n "$PYF" ]; then
-            # Iterate per-file: ruff on macOS fails the whole batch with
-            # E902 "File name too long (os error 63)" once the arg list
-            # exceeds ~a dozen long paths (ruff < 0.x known limit); the
-            # per-file result is identical to the batch result.
+            # Quote each changed path so spaces do not alter the file list.
             echo "$PYF" | while IFS= read -r f; do
               "${VENV}/bin/python" -m ruff check "$f"
               "${VENV}/bin/python" -m ruff format --check "$f"
@@ -167,30 +115,26 @@ jobs:
   # --- Unit suite (the long pole; internally parallel) ----------------------
   unit:
     name: unit (pytest adapt/)
-    needs: [setup, changes]
+    needs: changes
     if: needs.changes.outputs.heavy == 'true'
-    runs-on: [self-hosted, macos, local]
+    runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - name: Link shared venv into checkout
-        run: ln -sfn "${VENV}" "${{ github.workspace }}/.venv"
+      - uses: ./.github/actions/setup-linux
       - name: Unit tests
         env: { PYTHONPATH: . }
-        # -n 4 (not auto/12): the 12-core mac is SHARED with other projects' CI
-        # + dev work. Budget to ~half the machine to avoid cross-project CPU
-        # thrash + boot-timeout flakes.
+        # Bound worker count while preserving the existing parallel split.
         run: "${VENV}/bin/python -m pytest adapt/ -q --tb=short -n 4 --dist loadfile"
 
   # --- Boot sweep: every tool boots a fresh project (internally threaded) ----
   boot:
     name: boot (100 tools)
-    needs: [setup, changes]
+    needs: changes
     if: needs.changes.outputs.heavy == 'true'
-    runs-on: [self-hosted, macos, local]
+    runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - name: Link shared venv into checkout
-        run: ln -sfn "${VENV}" "${{ github.workspace }}/.venv"
+      - uses: ./.github/actions/setup-linux
       - name: Per-tool boot sweep (4 threads)
         env: { PYTHONPATH: . }
         run: "${VENV}/bin/python tests/test_boot.py"
@@ -198,13 +142,12 @@ jobs:
   # --- Composition chains (forward/reverse full + hot-path chains) -----------
   boot-chains:
     name: boot chains
-    needs: [setup, changes]
+    needs: changes
     if: needs.changes.outputs.heavy == 'true'
-    runs-on: [self-hosted, macos, local]
+    runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - name: Link shared venv into checkout
-        run: ln -sfn "${VENV}" "${{ github.workspace }}/.venv"
+      - uses: ./.github/actions/setup-linux
       - name: Chains (parallel)
         env: { PYTHONPATH: . }
         run: "${VENV}/bin/python -m pytest tests/test_boot_chains.py -n 3 -q --tb=short"
@@ -212,12 +155,10 @@ jobs:
   # --- Regression net: P0 gates + property tests + contract/doc audit --------
   gates:
     name: regression + property + contract
-    needs: setup
-    runs-on: [self-hosted, macos, local]
+    runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - name: Link shared venv into checkout
-        run: ln -sfn "${VENV}" "${{ github.workspace }}/.venv"
+      - uses: ./.github/actions/setup-linux
       - name: P0 gates + property + contract audit
         env: { PYTHONPATH: . }
         run: |
@@ -229,13 +170,12 @@ jobs:
   # --- Integration: SQLite e2e + emitted-project audit ----------------------
   integration:
     name: integration (sqlite e2e)
-    needs: [setup, changes]
+    needs: changes
     if: needs.changes.outputs.heavy == 'true'
-    runs-on: [self-hosted, macos, local]
+    runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - name: Link shared venv into checkout
-        run: ln -sfn "${VENV}" "${{ github.workspace }}/.venv"
+      - uses: ./.github/actions/setup-linux
       - name: SQLite E2E + emitted audit
         env: { PYTHONPATH: . }
         run: |
@@ -246,12 +186,10 @@ jobs:
   # --- Gate: auth gate + MCP discovery --------------------------------------
   auth-mcp:
     name: auth + mcp gate
-    needs: setup
-    runs-on: [self-hosted, macos, local]
+    runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - name: Link shared venv into checkout
-        run: ln -sfn "${VENV}" "${{ github.workspace }}/.venv"
+      - uses: ./.github/actions/setup-linux
       - name: Auth gate + MCP discovery
         env: { PYTHONPATH: . }
         run: |
@@ -281,22 +219,15 @@ jobs:
           "
 
   # --- Engine machinery: the full engine/tests/ suite (ALWAYS-ON) -----------
-  # GOVERNANCE: engine/tests/ is dev-time engine machinery (contract rules, the
-  # capability trees, *_notes_invariants, manifest/compose/find, blind harness).
-  # The `changes` detector treats engine/** as LIGHT and skips the heavy app
-  # suites for engine-only PRs — so WITHOUT this always-on job an engine/tests/
-  # regression on an engine-only change would sail through ungated. This job is
-  # the engine safety net for that whole tree (866 tests). Pure-logic + loadfile
-  # → xdist-safe.
+  # Always run the engine's contracts, dispatchers and discovery tests,
+  # including on documentation-only pull requests.
   engine-tests:
     name: engine tests (engine/tests/)
-    needs: setup
-    runs-on: [self-hosted, macos, local]
+    runs-on: ubuntu-latest
     timeout-minutes: 25
     steps:
       - uses: actions/checkout@v4
-      - name: Link shared venv into checkout
-        run: ln -sfn "${VENV}" "${{ github.workspace }}/.venv"
+      - uses: ./.github/actions/setup-linux
       - name: engine/tests suite
         env: { PYTHONPATH: . }
         run: "${VENV}/bin/python -m pytest engine/tests/ -q --tb=short -n 4 --dist loadfile"
@@ -305,18 +236,17 @@ jobs:
   # Exercises the EMITTED app + generators: spec-compliance, generated-quality,
   # security-of-generated-code, bandit/deps, full-integration, http-smoke,
   # lint-of-generated, alembic chain, FK regression, concurrent, stress,
-  # perf-baseline. Heavy family → skipped on engine/docs-only PRs. Several are
+  # perf-baseline. Heavy family → skipped on docs-only PRs. Several are
   # slow (~3-6m each) → generous timeout; -n 4 mirrors unit/boot CPU budget.
   quality:
     name: quality (generated-output suites)
-    needs: [setup, changes]
+    needs: changes
     if: needs.changes.outputs.heavy == 'true'
-    runs-on: [self-hosted, macos, local]
+    runs-on: ubuntu-latest
     timeout-minutes: 40
     steps:
       - uses: actions/checkout@v4
-      - name: Link shared venv into checkout
-        run: ln -sfn "${VENV}" "${{ github.workspace }}/.venv"
+      - uses: ./.github/actions/setup-linux
       - name: Generated-output quality suites
         env: { PYTHONPATH: . }
         run: |
@@ -342,25 +272,21 @@ jobs:
   # needs PYTHONPATH=. (imports the `tests` package). test_soak is a ~5m soak.
   quality-scripts:
     name: quality (script-runners)
-    needs: [setup, changes]
+    needs: changes
     if: needs.changes.outputs.heavy == 'true'
-    runs-on: [self-hosted, macos, local]
+    runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
-      - name: Link shared venv into checkout
-        run: ln -sfn "${VENV}" "${{ github.workspace }}/.venv"
+      - uses: ./.github/actions/setup-linux
       - name: Consistency / determinism / soak / edge-cases runners
         env: { PYTHONPATH: . }
         run: |
           set -euo pipefail
           "${VENV}/bin/python" tests/test_consistency.py
           "${VENV}/bin/python" tests/test_determinism.py
-          # Latency SLOs are env-tunable; on this shared self-hosted runner under
-          # CPU contention (load ~200) absolute latency is environment-dependent
-          # (~2600ms p99 observed) and would flake. Generous CI overrides tolerate
-          # contention while still failing a real multi-x regression. The 0-errors
-          # + min-requests/throughput functional gate stays strict (un-tunable).
+          # Preserve the established CI latency budget and strict functional
+          # assertions while moving from a shared host to an isolated runner.
           HUGR_SOAK_P50_MS=800 HUGR_SOAK_P95_MS=1500 HUGR_SOAK_P99_MS=3000 \
             "${VENV}/bin/python" tests/test_soak.py
           "${VENV}/bin/python" tests/test_edge_cases.py
@@ -369,21 +295,19 @@ jobs:
   # NOT on the PR gate by design (documented, not silently dropped):
   #   - test_cross_composition.py: builds C(n,2) full-stack fixture projects
   #     (a fresh build+boot per pair). It NEVER fails, but its combinatorial
-  #     build time can exceed 15min under a loaded shared runner — too slow/
+  #     build time can exceed 15min on a busy runner — too slow/
   #     flaky-on-time for the PR critical path. Runs nightly with a wide budget.
   # (test_realworld_ecommerce.py — the script-runner real-world acceptance test —
   #  is now gated in the `postgres-behavior` job, which provides the live PG +
   #  E2E_POSTGRES_URL it needs. No longer a gap.)
   nightly-extras:
     name: nightly extras (cross-composition)
-    needs: setup
     if: github.event_name == 'schedule'
-    runs-on: [self-hosted, macos, local]
+    runs-on: ubuntu-latest
     timeout-minutes: 90
     steps:
       - uses: actions/checkout@v4
-      - name: Link shared venv into checkout
-        run: ln -sfn "${VENV}" "${{ github.workspace }}/.venv"
+      - uses: ./.github/actions/setup-linux
       - name: Cross-composition (combinatorial full-stack builds)
         env: { PYTHONPATH: . }
         run: "${VENV}/bin/python -m pytest tests/test_cross_composition.py -q --tb=short -n 4 --dist loadfile"
@@ -391,9 +315,24 @@ jobs:
   # --- Postgres-backed: pg e2e + behavior scenarios -------------------------
   postgres-behavior:
     name: postgres + behavior
-    needs: [setup, changes]
+    needs: changes
     if: needs.changes.outputs.heavy == 'true'
-    runs-on: [self-hosted, macos, local]
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: skill
+          POSTGRES_PASSWORD: skill
+          POSTGRES_DB: skill_e2e
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U skill -d skill_e2e"
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 10
     env:
       E2E_POSTGRES_URL: postgresql+asyncpg://skill:skill@localhost:5432/skill_e2e
       POSTGRES_SERVER: localhost
@@ -403,8 +342,7 @@ jobs:
       POSTGRES_DB: skill_e2e
     steps:
       - uses: actions/checkout@v4
-      - name: Link shared venv into checkout
-        run: ln -sfn "${VENV}" "${{ github.workspace }}/.venv"
+      - uses: ./.github/actions/setup-linux
       - name: PostgreSQL E2E + behavior scenarios + real-world e-commerce
         env: { PYTHONPATH: . }
         run: |

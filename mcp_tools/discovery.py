@@ -15,8 +15,8 @@ Two registration paths exist:
   ``register_generators_from_metadata``. Adapt tools are wrapped to
   translate ``(project_dir, dry_run)`` into ``ToolInput``.
 - ``register_generators_from_metadata`` scans ``generators/**/*.py`` and
-  a whitelist of sibling module dirs (``benchmark/``, ``modules/**/tools/``,
-  ``core/tools/``). Entry functions are passed directly to
+  sibling roots (``benchmark/``, ``modules/``, ``meta/``, ``core/tools/``).
+  Entry functions are passed directly to
   ``mcp_app.tool()`` — FastMCP introspects their signatures natively.
 
 Replaces the prior 691-line hand-coded generator registry. See
@@ -25,12 +25,15 @@ CONTRACT.md §B1.5.
 
 from __future__ import annotations
 
+import asyncio
 import contextvars
 import importlib
 import json
 import logging
 from collections.abc import Iterable
 from pathlib import Path
+from threading import RLock
+from weakref import WeakKeyDictionary
 
 logger = logging.getLogger(__name__)
 SKILL_ROOT = Path(__file__).resolve().parent.parent
@@ -39,11 +42,12 @@ SKILL_ROOT = Path(__file__).resolve().parent.parent
 # ---------------------------------------------------------------------------
 # Session-scoped bundle activation (schema v2 / ADR-0003)
 #
-# Default tools/list surface = the eight tier-1 meta tools. Activating a
-# bundle via fastapi_meta_activate_bundle adds that bundle's tools to the
-# list response for the current session. Stored in a ContextVar so we
-# stay isolated per event loop / per request (multi-tenant friendly when
-# the bearer-forwarding pattern lands).
+# Default tools/list surface = ALWAYS_VISIBLE_TOOL_NAMES (meta, retrieval and
+# domain entries). Activating a bundle adds that bundle's tools to the
+# list response for the current client. Legacy MCP sessions use FastMCP's
+# state store. Modern stdio/memory streams use their connection's unique
+# outbound carrier because MCP 2026 intentionally has no protocol sessions.
+# Direct Python calls keep a context-local fallback.
 #
 # Activation is CLUTTER management, not access control: tools/call still
 # resolves any tool by name regardless of activation, and the auth/scope
@@ -53,6 +57,9 @@ SKILL_ROOT = Path(__file__).resolve().parent.parent
 _ACTIVE_BUNDLES: contextvars.ContextVar[frozenset[str]] = contextvars.ContextVar(
     "active_bundles", default=frozenset()
 )
+_BUNDLE_STATE_PREFIX = "hugr_composer.active_bundle."
+_STREAM_ACTIVE_BUNDLES: WeakKeyDictionary[object, frozenset[str]] = WeakKeyDictionary()
+_STREAM_BUNDLES_LOCK = RLock()
 
 # Set of tool names that ALWAYS appear in tools/list. Kept here so the
 # filter and the audit can converge on a single source of truth.
@@ -78,8 +85,8 @@ ALWAYS_VISIBLE_TOOL_NAMES: frozenset[str] = frozenset(
         "fastapi_meta_list_bundle",
         "fastapi_meta_activate_bundle",
         "fastapi_meta_compose",
-        "find_primitive",
-        "suggest_composition",
+        "fastapi_meta_search_primitive",
+        "fastapi_meta_search_composition",
         # Domain-tree dispatchers (mcp_tools/tree/*.py).
         "fastapi_auth",
         "fastapi_data",
@@ -100,10 +107,10 @@ TIER1_TOOL_NAMES = ALWAYS_VISIBLE_TOOL_NAMES
 
 
 def activate_bundle(bundle_name: str) -> frozenset[str]:
-    """Add `bundle_name` to the active set in the current context.
+    """Add a bundle to the current direct-call context.
 
-    Returns the new active set. Idempotent. Safe to call from any tool
-    function — the ContextVar is the only mutable state.
+    The registered MCP wrapper loads and persists session state around this
+    synchronous operation. The fallback remains isolated for Python callers.
     """
     current = _ACTIVE_BUNDLES.get()
     new = frozenset(current | {bundle_name})
@@ -121,37 +128,158 @@ def reset_active_bundles() -> None:
     _ACTIVE_BUNDLES.set(frozenset())
 
 
-def _load_catalog_tool_bundle_map() -> dict[str, str]:
-    """Return {tool_name: bundle_name} from catalog.json.
-
-    Cached at call site; cheap enough to re-read each time tools/list is
-    invoked, but for hot paths use the FastMCP middleware which memoises.
-    """
+def _load_catalog_tool_entries() -> list[dict]:
     catalog_path = SKILL_ROOT / "engine" / "index" / "catalog.json"
     if not catalog_path.exists():
-        return {}
+        return []
     try:
         data = json.loads(catalog_path.read_text(encoding="utf-8"))
     except (OSError, json.JSONDecodeError):
-        return {}
-    return {t.get("name"): t.get("bundle", "") for t in data.get("tools", [])}
+        return []
+    return data.get("tools", [])
 
 
-def _filter_tools_for_list(all_tools: Iterable, *, name_attr: str = "name"):
+def _load_catalog_tool_bundle_map() -> dict[str, str]:
+    """Read {canonical tool name: bundle name} for the current catalog."""
+    return {tool.get("name"): tool.get("bundle", "") for tool in _load_catalog_tool_entries()}
+
+
+def _load_catalog_canonical_names() -> dict[tuple[str, str], str]:
+    """Match an old metadata name to its canonical name in the same source file."""
+    return {
+        (tool["module_path"], tool["legacy_name"]): tool["name"]
+        for tool in _load_catalog_tool_entries()
+        if tool.get("legacy_name")
+    }
+
+
+def _bundle_state_scope(context) -> tuple[str, object | None]:
+    """Identify a persistent client scope without inventing an HTTP session.
+
+    Compatibility boundary for the tested MCP SDK 2.x versions: FastMCP exposes
+    Context.session publicly, but the SDK's per-request ServerSession exposes
+    its Connection only as _connection. This is the sole access to that field.
+    The 2026 stdio/memory runner creates one NotifyOnlyOutbound per stream, then
+    a fresh Connection for every request. The shared stateless-HTTP outbound
+    must never become a client key. Keep this adapter covered on SDK upgrades.
+    """
+    from mcp.server.connection import NotifyOnlyOutbound
+    from mcp_types.version import MODERN_PROTOCOL_VERSIONS
+
+    if context is None:
+        return "direct", None
+    try:
+        session = context.session
+    except RuntimeError:
+        return "direct", None
+    connection = getattr(session, "_connection", None)
+    request_context = context.request_context
+    http_request = request_context is not None and request_context.request is not None
+    transport = context.transport
+    outbound = getattr(connection, "outbound", None)
+    if (
+        transport in (None, "stdio")
+        and not http_request
+        and isinstance(outbound, NotifyOnlyOutbound)
+    ):
+        return "stream", outbound
+
+    protocol = request_context.protocol_version if request_context else session.protocol_version
+    if protocol in MODERN_PROTOCOL_VERSIONS or connection is None:
+        return "unsupported", None
+    if (http_request or transport not in (None, "stdio")) and not connection.session_id:
+        return "unsupported", None
+    return "session", None
+
+
+async def _session_active_bundles(context) -> frozenset[str]:
+    scope, carrier = _bundle_state_scope(context)
+    if scope == "stream":
+        with _STREAM_BUNDLES_LOCK:
+            return _STREAM_ACTIVE_BUNDLES.get(carrier, frozenset())
+    if scope == "direct":
+        return _ACTIVE_BUNDLES.get()
+    if scope == "unsupported":
+        return frozenset()
+    bundles = sorted({bundle for bundle in _load_catalog_tool_bundle_map().values() if bundle})
+    states = await asyncio.gather(
+        *(context.get_state(_BUNDLE_STATE_PREFIX + bundle) for bundle in bundles)
+    )
+    return frozenset(bundle for bundle, state in zip(bundles, states, strict=True) if state is True)
+
+
+async def _persist_active_bundle(context, bundle_name: str) -> bool:
+    scope, carrier = _bundle_state_scope(context)
+    if scope == "stream":
+        with _STREAM_BUNDLES_LOCK:
+            current = _STREAM_ACTIVE_BUNDLES.get(carrier, frozenset())
+            _STREAM_ACTIVE_BUNDLES[carrier] = current | {bundle_name}
+        return True
+    if scope == "session":
+        # Separate JSON-serializable keys preserve concurrent activations.
+        await context.set_state(_BUNDLE_STATE_PREFIX + bundle_name, True)
+        return True
+    return False
+
+
+def _unsupported_bundle_activation(result: dict) -> dict:
+    return {
+        **result,
+        "ok": False,
+        "code": "backend-unavailable",
+        "what_happened": (
+            "Bundle activation requires a persistent client connection; "
+            "this transport does not provide one."
+        ),
+        "result": {"activated_bundles": [], "tool_count": 0},
+        "next_steps": [
+            "Run HuGR Composer through its stdio MCP command, then activate the bundle again."
+        ],
+    }
+
+
+async def _activate_bundle_in_session(bundle_name: str, skill: str | None = None) -> dict:
+    """Activate a bundle for this client connection's subsequent tools/list calls."""
+    from fastmcp.server.dependencies import get_context
+
+    from mcp_tools.tier1 import fastapi_meta_activate_bundle
+
+    context = get_context()
+    scope, _ = _bundle_state_scope(context)
+    if scope == "direct":
+        return fastapi_meta_activate_bundle(bundle_name, skill)
+
+    active = await _session_active_bundles(context)
+    token = _ACTIVE_BUNDLES.set(active)
+    try:
+        result = fastapi_meta_activate_bundle(bundle_name, skill)
+        if result["ok"] and not await _persist_active_bundle(context, bundle_name):
+            return _unsupported_bundle_activation(result)
+        return result
+    finally:
+        _ACTIVE_BUNDLES.reset(token)
+
+
+def _filter_tools_for_list(
+    all_tools: Iterable,
+    *,
+    name_attr: str = "name",
+    active_bundles: frozenset[str] | None = None,
+):
     """Return the tools that should appear in tools/list for this session.
 
     Rule:
       - Always include tier-1 meta tools (TIER1_TOOL_NAMES).
       - Include any tool whose `bundle` is in the active set.
 
-    Pure: reads _ACTIVE_BUNDLES + catalog.json, mutates nothing. Used by
-    the FastMCP middleware in `BundleVisibilityMiddleware.on_list_tools`.
+    Pure: reads the supplied session set (or the direct-call ContextVar) and
+    catalog.json, mutating neither. Used by the FastMCP list middleware.
 
     `all_tools` is an iterable of objects that have a `name_attr` field;
     works for both FastMCP Tool dataclasses and plain dicts (dicts are
     accessed via `[name_attr]`).
     """
-    active = _ACTIVE_BUNDLES.get()
+    active = _ACTIVE_BUNDLES.get() if active_bundles is None else active_bundles
     catalog_map = _load_catalog_tool_bundle_map()
 
     def _name(t) -> str:
@@ -195,8 +323,9 @@ def install_bundle_visibility_middleware(mcp_app) -> None:
         async def on_list_tools(self, context, call_next):
             tools = await call_next(context)
             try:
-                return _filter_tools_for_list(tools)
-            except Exception:  # noqa: BLE001
+                active = await _session_active_bundles(context.fastmcp_context)
+                return _filter_tools_for_list(tools, active_bundles=active)
+            except Exception:
                 # Filtering must never break list_tools; on error, fall
                 # back to the unfiltered surface (fail-open, since this
                 # is clutter management, not access control).
@@ -204,7 +333,29 @@ def install_bundle_visibility_middleware(mcp_app) -> None:
                 return tools
 
     mcp_app.add_middleware(BundleVisibilityMiddleware())
-    mcp_app._hugr_bundle_filter_installed = True
+    mcp_app._hugr_bundle_filter_installed = True  # noqa: SLF001 - our idempotency marker
+
+
+def _adapt_source_spec(py_file: Path) -> tuple[str, str] | None:
+    # Dir-form tools import through their package, never through helper modules
+    # or a duplicate .__init__ module object.
+    if py_file.parent.name.startswith("add_") and py_file.name != "__init__.py":
+        return None
+    if py_file.name.startswith("__") and py_file.name != "__init__.py":
+        return None
+    if py_file.name.startswith("test_") and py_file.name != "test_coverage_gaps.py":
+        return None
+    if py_file.name == "__init__.py":
+        return ".".join(py_file.parent.relative_to(SKILL_ROOT).parts), py_file.parent.name
+    return _file_to_module(py_file), py_file.stem
+
+
+def _optional_tool_import(module_path: str):
+    try:
+        return importlib.import_module(module_path)
+    except Exception as exc:  # noqa: BLE001 - optional tool import boundary
+        logger.debug("skip %s: %s", module_path, exc)
+        return None
 
 
 def discover_and_register(mcp_app) -> int:
@@ -229,29 +380,12 @@ def discover_and_register(mcp_app) -> int:
         if not base_dir.exists():
             continue
         for py_file in sorted(base_dir.rglob("*.py")):
-            # Skip helpers under a dir-form tool (add_<tool>/foo.py).
-            # We pick up the dir-form tool itself via its __init__.py below.
-            if py_file.parent.name.startswith("add_") and py_file.name != "__init__.py":
+            source_spec = _adapt_source_spec(py_file)
+            if source_spec is None:
                 continue
-            if py_file.name.startswith("__") and py_file.name != "__init__.py":
-                continue
-            if py_file.name.startswith("test_") and py_file.name != "test_coverage_gaps.py":
-                continue
-
-            # For dir-form tools (add_<tool>/__init__.py), import the package
-            # itself (drop the .__init__ suffix) so we do not get a second
-            # module object that duplicates the same MCP_TOOL name.
-            if py_file.name == "__init__.py":
-                module_path = ".".join(py_file.parent.relative_to(SKILL_ROOT).parts)
-                entry_name_default = py_file.parent.name
-            else:
-                module_path = _file_to_module(py_file)
-                entry_name_default = py_file.stem
-
-            try:
-                mod = importlib.import_module(module_path)
-            except Exception as exc:
-                logger.debug("skip %s: %s", module_path, exc)
+            module_path, entry_name_default = source_spec
+            mod = _optional_tool_import(module_path)
+            if mod is None:
                 continue
 
             mcp_meta = getattr(mod, "MCP_TOOL", None)
@@ -292,8 +426,6 @@ def register_tree_tools(mcp_app) -> int:
     compliance, deployment, testing. All mirror the canonical
     `mcp_tools/tree/auth.py` template.
     """
-    from hugr_core.dispatch import register_dispatchers
-
     from mcp_tools.tree.api import MCP_TOOL as API_META
     from mcp_tools.tree.api import fastapi_api
     from mcp_tools.tree.auth import MCP_TOOL as AUTH_META
@@ -324,9 +456,12 @@ def register_tree_tools(mcp_app) -> int:
         (fastapi_deployment, DEPLOYMENT_META),
         (fastapi_testing, TESTING_META),
     )
-    # M3.2 consumer flip: delegate the identical registration loop
-    # (mcp_app.tool(name=..., tags=set(...))(fn)) to hugr_core.dispatch.
-    return register_dispatchers(mcp_app, dispatchers)
+    for fn, meta in dispatchers:
+        mcp_app.tool(
+            name=meta["name"],
+            tags=set(meta.get("tags", [])),
+        )(fn)
+    return len(dispatchers)
 
 
 def register_tier1_tools(mcp_app) -> int:
@@ -338,9 +473,8 @@ def register_tier1_tools(mcp_app) -> int:
     `mcp_tools/compose.py`. The two list_bundle / activate_bundle tools
     were added in WAVE-0-F2 alongside catalog schema v2.
 
-    Also installs the bundle-visibility middleware so the activation
-    contextvar (see `_ACTIVE_BUNDLES` above) actually filters
-    tools/list. Tools/call is NOT touched — activation is clutter
+    Also installs the bundle-visibility middleware so persisted session
+    activation filters tools/list. Tools/call is NOT touched — activation is clutter
     management, not access control.
     """
     from mcp_tools.compose import MCP_TOOL as MCP_TOOL_COMPOSE
@@ -356,7 +490,6 @@ def register_tier1_tools(mcp_app) -> int:
         MCP_TOOL_SCAFFOLD,
         MCP_TOOL_SEARCH,
         MCP_TOOL_VERIFY,
-        fastapi_meta_activate_bundle,
         fastapi_meta_audit,
         fastapi_meta_describe,
         fastapi_meta_home,
@@ -375,7 +508,7 @@ def register_tier1_tools(mcp_app) -> int:
         (fastapi_meta_audit, MCP_TOOL_AUDIT),
         (fastapi_meta_verify, MCP_TOOL_VERIFY),
         (fastapi_meta_list_bundle, MCP_TOOL_LIST_BUNDLE),
-        (fastapi_meta_activate_bundle, MCP_TOOL_ACTIVATE_BUNDLE),
+        (_activate_bundle_in_session, MCP_TOOL_ACTIVATE_BUNDLE),
     )
     for fn, meta in pairs:
         mcp_app.tool(
@@ -435,9 +568,43 @@ _GENERATOR_BASE_DIRS: tuple[str, ...] = (
     "benchmark",
     "core/tools",
     "generators",
-    "modules/database/tools",
-    "modules/security/tools",
+    "meta",
+    "modules",
 )
+
+
+def _is_generator_source_candidate(py_file: Path) -> bool:
+    if py_file.name.startswith("__"):
+        return False
+    # Scaffolding generators may begin with test_; ordinary pytest files must
+    # not be imported for discovery side effects.
+    if not py_file.name.startswith("test_"):
+        return True
+    try:
+        return "MCP_TOOL" in py_file.read_text()
+    except OSError:
+        return False
+
+
+def _generator_registration_names(
+    metadata_name: str, py_file: Path, canonical_names: dict[tuple[str, str], str]
+) -> tuple[str, ...]:
+    relative_path = py_file.relative_to(SKILL_ROOT).as_posix()
+    canonical = canonical_names.get((relative_path, metadata_name), metadata_name)
+    # Only canonical names enter the bundle visibility map. The old registration
+    # remains callable so existing clients can still use tools/call by that name.
+    return (canonical,) if canonical == metadata_name else (canonical, metadata_name)
+
+
+def _register_generator_tool(mcp_app, meta: dict, entry_fn, names: tuple[str, ...]) -> int:
+    tags = set(meta.get("tags", []))
+    annotations = meta.get("annotations")
+    for name in names:
+        kwargs: dict = {"name": name, "tags": tags}
+        if annotations:
+            kwargs["annotations"] = annotations
+        mcp_app.tool(**kwargs)(entry_fn)
+    return len(names)
 
 
 def register_generators_from_metadata(mcp_app) -> int:
@@ -452,38 +619,27 @@ def register_generators_from_metadata(mcp_app) -> int:
     """
     count = 0
     seen: set[str] = set()
+    canonical_names = _load_catalog_canonical_names()
 
     for base in _GENERATOR_BASE_DIRS:
         base_dir = SKILL_ROOT / base
         if not base_dir.exists():
             continue
         for py_file in sorted(base_dir.rglob("*.py")):
-            if py_file.name.startswith("__"):
+            if not _is_generator_source_candidate(py_file):
                 continue
-            # Skip files that look like pytest tests UNLESS they contain
-            # MCP_TOOL metadata (a quick substring check avoids importing
-            # pytest-only modules for side effects).
-            if py_file.name.startswith("test_"):
-                try:
-                    if "MCP_TOOL" not in py_file.read_text():
-                        continue
-                except OSError:
-                    continue
-
             module_path = _file_to_module(py_file)
-            try:
-                mod = importlib.import_module(module_path)
-            except Exception as exc:
-                logger.debug("skip %s: %s", module_path, exc)
+            mod = _optional_tool_import(module_path)
+            if mod is None:
                 continue
 
             mcp_meta = getattr(mod, "MCP_TOOL", None)
             if mcp_meta is None:
                 continue
 
-            name = mcp_meta["name"]
-            if name in seen:
-                logger.warning("duplicate MCP_TOOL name %s in %s", name, module_path)
+            names = _generator_registration_names(mcp_meta["name"], py_file, canonical_names)
+            if seen.intersection(names):
+                logger.warning("duplicate MCP_TOOL names %s in %s", names, module_path)
                 continue
 
             entry_name = mcp_meta.get("entry")
@@ -499,16 +655,9 @@ def register_generators_from_metadata(mcp_app) -> int:
                 )
                 continue
 
-            tags = set(mcp_meta.get("tags", []))
-            annotations = mcp_meta.get("annotations")
-            kwargs: dict = {"name": name, "tags": tags}
-            if annotations:
-                kwargs["annotations"] = annotations
-
-            mcp_app.tool(**kwargs)(entry_fn)
-            seen.add(name)
-            count += 1
-            logger.debug("registered generator tool: %s", name)
+            count += _register_generator_tool(mcp_app, mcp_meta, entry_fn, names)
+            seen.update(names)
+            logger.debug("registered generator tools: %s", names)
 
     return count
 

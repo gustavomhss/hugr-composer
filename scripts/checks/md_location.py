@@ -12,7 +12,9 @@ KNOWLEDGE / HANDOFF noise. A markdown file is allowed only if it is:
       * PACKAGE basenames (README/SKILL/KNOWLEDGE/LLM) at any code-package depth,
   - an explicit governance file at repo root (ROOT_GOV) or package root (PKG_GOV), OR
   - a per-primitive spec file matching `<Name>/<Name>.md` (the primitive's own
-    invariant doc — colocated with its code by design).
+    invariant doc — colocated with its code by design), OR
+  - a migrated `primitives/<namespace>/<snake_case>/<Name>.md` spec with its
+    matching implementation and a contract declaring that name and namespace.
 Everything else — including stray narrative markdown in code packages and any
 privileged basename used outside its allowed depth — is a violation.
 
@@ -38,9 +40,11 @@ Exit 1 on any violation.
 
 from __future__ import annotations
 
+import json
+import re
 import subprocess
 import sys
-from pathlib import PurePosixPath
+from pathlib import Path, PurePosixPath
 
 # Top-level dirs whose markdown is fine (matched at path start).
 ROOT_EXEMPT_PREFIXES = ("docs/", ".github/", "_staging/", "tools/")
@@ -79,6 +83,7 @@ ROOT_ONLY_BASENAMES = {
     "CHANGELOG.md",
     "CONTRIBUTING.md",
     "LICENSE.md",
+    "LICENSES.md",
     "CLAUDE.md",
 }
 # Convention basenames that are package-level — each code package may carry
@@ -119,6 +124,8 @@ GRANDFATHERED_PATHS = frozenset(
 )
 
 _IGNORE = (".venv", "site-packages", "emitted", "node_modules")
+_REPO_ROOT = Path(__file__).resolve().parents[2]
+_SNAKE_NAME = re.compile(r"[a-z][a-z0-9]*(?:_[a-z0-9]+)*")
 
 
 def _tracked_md() -> list[str]:
@@ -128,7 +135,40 @@ def _tracked_md() -> list[str]:
     return [p for p in out.splitlines() if p]
 
 
-def _is_violation(path: str) -> bool:
+def _is_migrated_primitive_spec(path: PurePosixPath, repo_root: Path) -> bool:
+    """Recognize colocated specs after the primitive module-name migration.
+
+    The migration retained the public PascalCase name in Markdown/contracts,
+    while moving implementations into snake_case packages. A filename alone
+    does not establish this exception: both adjacent code and contract must
+    identify the same primitive. Other Markdown in the package stays subject
+    to the narrative-document rule.
+    """
+    parts = path.parts
+    if len(parts) != 4 or parts[0] != "primitives" or path.suffix != ".md":
+        return False
+    namespace, module_name = parts[1:3]
+    if not _SNAKE_NAME.fullmatch(namespace) or not _SNAKE_NAME.fullmatch(module_name):
+        return False
+    if path.name in ROOT_ONLY_BASENAMES or module_name.replace("_", "") != path.stem.lower():
+        return False
+    directory = repo_root / path.parent
+    implementation = directory / f"{module_name}.py"
+    contract = directory / f"{path.stem}.contract.json"
+    if not implementation.is_file() or implementation.is_symlink() or contract.is_symlink():
+        return False
+    try:
+        metadata = json.loads(contract.read_text(encoding="utf-8"))
+    except (OSError, UnicodeError, json.JSONDecodeError):
+        return False
+    return (
+        isinstance(metadata, dict)
+        and metadata.get("name") == path.stem
+        and metadata.get("namespace") == namespace
+    )
+
+
+def _is_violation(path: str, *, repo_root: Path = _REPO_ROOT) -> bool:
     norm = path.replace("\\", "/")
     if any(seg in norm for seg in _IGNORE):
         return False
@@ -146,41 +186,39 @@ def _is_violation(path: str) -> bool:
     name = p.name
     # Repo root (depth 1).
     if len(parts) == 1:
-        if name in ROOT_GOV or name in ROOT_ONLY_BASENAMES or name in PACKAGE_BASENAMES:
-            return False
-        return True
+        return name not in ROOT_GOV | ROOT_ONLY_BASENAMES | PACKAGE_BASENAMES
     # Top-level code-package root (depth 2, e.g. `agents/release_attestor/...`).
-    if len(parts) == 2 and parts[0] in CODE_TOPLEVEL:
-        if name in PACKAGE_BASENAMES or name in PKG_GOV:
-            return False
+    if len(parts) == 2 and parts[0] in CODE_TOPLEVEL and name in PACKAGE_BASENAMES | PKG_GOV:
+        return False
     # PACKAGE_BASENAMES allowed at any code-package depth (modules/<x>/KNOWLEDGE.md etc.).
     if name in PACKAGE_BASENAMES:
         return False
     # Per-primitive spec colocated with its code (`.../<Name>/<Name>.md`).
     if len(parts) >= 2 and parts[-1] == parts[-2] + ".md":
         return False
-    return True
+    return not _is_migrated_primitive_spec(p, repo_root)
 
 
 def main(argv: list[str]) -> int:
     candidates = [a for a in argv if a.endswith(".md")] if argv else _tracked_md()
     violations = [p for p in candidates if _is_violation(p)]
     if violations:
-        print(
-            "✗ md_location: narrative markdown outside docs/ (move it to docs/ or delete):"
-        )
+        lines = ["✗ md_location: narrative markdown outside docs/ (move it to docs/ or delete):"]
         for v in sorted(violations)[:25]:
-            print(f"    {v}")
+            lines.append(f"    {v}")
         if len(violations) > 25:
-            print(f"    … and {len(violations) - 25} more")
-        print(
-            "  Rule: narrative .md lives in docs/; code packages keep only README/SKILL/KNOWLEDGE/LLM."
+            lines.append(f"    … and {len(violations) - 25} more")
+        lines.append(
+            "  Rule: narrative .md lives in docs/; "
+            "code packages keep only README/SKILL/KNOWLEDGE/LLM."
         )
-        print(
-            "  Root-only basenames (CHANGELOG/CONTRIBUTING/LICENSE/CLAUDE) are NOT allowed deeper."
+        lines.append(
+            "  Root-only basenames (CHANGELOG/CONTRIBUTING/LICENSE/LICENSES/CLAUDE) "
+            "are NOT allowed deeper."
         )
+        sys.stdout.write("\n".join(lines) + "\n")
         return 1
-    print("✓ md_location: no stray narrative markdown")
+    sys.stdout.write("✓ md_location: no stray narrative markdown\n")
     return 0
 
 

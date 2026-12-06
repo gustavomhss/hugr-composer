@@ -1,8 +1,8 @@
-# Skill-001 — FastAPI Production (+ Claude Code Gateway)
+# HuGR Composer
 
-> Convention-over-Configuration FastAPI skill for LLM worker agents, with a
-> multi-provider gateway for the Claude Code native model picker. Zero
-> friction, zero overhead, zero unnecessary complexity.
+HuGR Composer is an MCP server for building FastAPI projects from reusable
+primitives, generators and domain tools. The install includes the engine,
+catalog, templates and primitive documentation in one package.
 
 - [PRODUCT.md](PRODUCT.md) — product brief
 - [ROADMAP.md](ROADMAP.md) — roadmap
@@ -15,16 +15,29 @@
 - 18 FastAPI adapters (production-wired; +1 Redis, +1 Stripe)
 - 135 adapt tools (105 extend + 30 other)
 - 66 generators · 28 modules · 20 examples · 124 specs
-- Contract: 47/47 (contract_check green)
+- Contract: 47 rules; run `python -m engine.audit.contract_check` to verify.
 
-## Quick Start
+## Install and connect
+
+Requires Python 3.11+ and Git. Install from the Composer repository:
 
 ```bash
-./install.sh                                  # install deps + init skill tree
-PYTHONPATH=. .venv/bin/python -m engine.inventory   # regenerate INVENTORY.md
-PYTHONPATH=. .venv/bin/python -m engine.audit.contract_check --quiet   # contract gate
-./ci.sh --no-pg                               # local CI without PostgreSQL
+git clone https://github.com/gustavomhss/hugr-composer.git
+cd hugr-composer
+bash install.sh
 ```
+
+The installer creates `.venv`, installs the complete package with its
+runtime dependencies, and prints an MCP configuration with the absolute
+`hugr-composer` executable path. Add that server to your client and restart
+it. `INSTALL_DIR=/absolute/path/to/venv bash install.sh` selects another venv.
+No external `hugr-core` repository or `PYTHONPATH` setting is required.
+
+Start with `fastapi_meta_home`, then `fastapi_meta_search` and
+`fastapi_meta_describe`. Domain tools such as `fastapi_deployment` expose
+`action="list"` before generation; pass an absolute `output_dir` when writing.
+See [the recovery decision](docs/decisions/composer-core-recovery.md) for
+implementation provenance and the installation checks.
 
 ## Repository layout
 
@@ -43,33 +56,18 @@ skill root/             # SKILL-001 FastAPI production
 └── benchmarks/          # FinHealth + blind A/B harness
 ```
 
-> Note: this repo also carries the `gateway/` package (see below).
-
-## Claude Code Gateway
-
-Multi-provider gateway for Claude Code's `/model` picker and subagent
-`model:` frontmatter. Providers: OpenRouter (pass-through), Groq, Google AI
-Studio (Gemini), NVIDIA NIM, Mistral, opencode-bridge. Independent
-quota/keys per provider; only `claude-*`/`anthropic` model IDs surface.
-
-```bash
-pip install -e ".[dev]"
-cp .env.example .env     # add keys for the providers you use
-uvicorn gateway.main:app --host 127.0.0.1 --port 8787
-```
-
-Point Claude Code at it: `ANTHROPIC_BASE_URL=http://127.0.0.1:8787`,
-`ANTHROPIC_AUTH_TOKEN=sk-or-<OPENROUTER_KEY>`,
-`CLAUDE_CODE_ENABLE_GATEWAY_MODEL_DISCOVERY=1`. See
-`gateway_config.yaml` for fallback chains + model maps.
-
 ## Development
 
 ```bash
-pytest -v                                   # unit + behavior suites
-ruff check . && mypy gateway                # lint + types
-PYTHONPATH=. .venv/bin/python -m engine.verify_registry   # T0/T1 gate (124)
+uv sync --extra dev --locked
+uv run python -m engine.audit.contract_check
+uv run pytest engine/tests engine/promotion/tests
 ```
+
+[CONTRIBUTING.md](CONTRIBUTING.md) covers generated-app dependencies and the
+full source suites. CI checks a clean Linux installation on Python 3.11 and
+3.12, including a wheel rebuilt from the source distribution and MCP calls
+from outside the checkout. Generated apps have their own dependencies.
 
 ## License
 

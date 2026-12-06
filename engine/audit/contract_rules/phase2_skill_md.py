@@ -1,15 +1,7 @@
-"""Phase 2 SKILL.md contract — agent-facing entry doc (CONTRACT.md §B2.5).
+"""Validate the agent-facing SKILL.md contract (CONTRACT.md §B2.5).
 
-CONTRACT.md scope: §B2.5 only — the SKILL.md Agent Skills contract
-(20-rule check from ``docs/research/SKILL_META_FORMAT.md`` §13):
-frontmatter shape, SPDX→LICENSE signature match for 19 licenses, body
-sections, machine-readable YAML, transcript validation, footer version
-sync.
-
-Isolated in its own module because ``_r_skill_md_contract`` is 448 LOC
-on its own — co-locating it with the rest of B2 pushed
-``phase2_catalog`` over the 500-LOC hard cap. The ``_license_signatures``
-table + ``_gnu_sig`` factory dominate its budget.
+Checks remain ordered and fail on the first violation. Parsing, content,
+license identity and version/catalog consistency are independently readable.
 """
 
 from __future__ import annotations
@@ -17,38 +9,39 @@ from __future__ import annotations
 import json
 import re
 
+import yaml
+
 from ._common import _SEMVER_RE, REPO_ROOT, SKILL_ROOT
+from ._skill_license import check_skill_license
 
 
-def _r_skill_md_contract() -> tuple[bool, str]:
-    """B2.5 — SKILL.md follows the Agent Skills contract for agent consumption.
-
-    Enforces the 20 rules from `docs/research/SKILL_META_FORMAT.md` §13.
-    Every rule is cheap (file parse + regex). Fails fast on the first
-    violation with line numbers so authors can fix.
-    """
+def _read_frontmatter() -> tuple[dict | None, str | None, str]:
     skill_md = SKILL_ROOT / "SKILL.md"
     if not skill_md.exists():
-        return False, "missing: skills/SKILL-001-fastapi-production/SKILL.md"
+        return None, None, "missing: skills/SKILL-001-fastapi-production/SKILL.md"
     raw = skill_md.read_text(encoding="utf-8")
 
     # 1. Frontmatter fence pair
     if not raw.startswith("---\n"):
-        return False, "SKILL.md must open with '---' YAML frontmatter fence"
+        return None, None, "SKILL.md must open with '---' YAML frontmatter fence"
     end_fence = raw.find("\n---\n", 4)
     if end_fence < 0:
-        return False, "SKILL.md frontmatter not closed with '---' fence"
+        return None, None, "SKILL.md frontmatter not closed with '---' fence"
     fm_text = raw[4:end_fence]
     body = raw[end_fence + 5 :]
 
     # 2. Frontmatter YAML parses
     try:
-        import yaml
-
         fm = yaml.safe_load(fm_text) or {}
-    except Exception as exc:  # noqa: BLE001
-        return False, f"SKILL.md frontmatter YAML invalid: {exc}"
+    except yaml.YAMLError as exc:
+        return None, None, f"SKILL.md frontmatter YAML invalid: {exc}"
 
+    if not isinstance(fm, dict):
+        return None, None, "SKILL.md frontmatter must be a YAML mapping"
+    return fm, body, ""
+
+
+def _check_frontmatter(fm: dict) -> tuple[bool, str]:
     # 2a. Frontmatter key-set is EXACTLY the Anthropic Agent Skills
     #     shape. INTERFACES §3.1 promises "exactly three keys — `name`,
     #     `description`, `license` — nothing else" and says the check
@@ -79,156 +72,10 @@ def _r_skill_md_contract() -> tuple[bool, str]:
     if name in {"anthropic", "claude"}:
         return False, f"SKILL.md name uses reserved word: {name!r}"
 
-    # 3a. `license` MUST be a valid SPDX identifier when present
-    #     (CONTRACT §B2.5 DoD). Supporting the common-case set below
-    #     covers >95% of real usage; if a skill needs something exotic,
-    #     it can be added here rather than silently accepted. Codex v3
-    #     H6 flagged the missing check.
-    _spdx_known = frozenset(
-        {
-            "Apache-2.0",
-            "MIT",
-            "BSD-2-Clause",
-            "BSD-3-Clause",
-            "ISC",
-            "MPL-2.0",
-            "Unlicense",
-            "CC0-1.0",
-            "GPL-2.0-only",
-            "GPL-2.0-or-later",
-            "GPL-3.0-only",
-            "GPL-3.0-or-later",
-            "LGPL-2.1-only",
-            "LGPL-2.1-or-later",
-            "LGPL-3.0-only",
-            "LGPL-3.0-or-later",
-            "AGPL-3.0-only",
-            "AGPL-3.0-or-later",
-            "Proprietary",
-        }
-    )
-    license_val = fm.get("license")
-    if license_val is not None:
-        if not isinstance(license_val, str) or not license_val.strip():
-            return False, "SKILL.md frontmatter `license` must be a non-empty string when present"
-        if license_val not in _spdx_known:
-            return False, (
-                f"SKILL.md license {license_val!r} is not in the supported "
-                f"SPDX identifier set. Use one of {sorted(_spdx_known)}, or "
-                "extend `_spdx_known` in contract_check.py if the target "
-                "is genuinely new."
-            )
-        # 3b. License MUST be consistent with the repo-root LICENSE file.
-        #     Codex v5 B1 caught the agent-facing SKILL.md advertising
-        #     `Apache-2.0` while the shipped LICENSE is proprietary —
-        #     a legal/compliance drift, not a cosmetic one. This map
-        #     links each SPDX identifier to a signature we can detect in
-        #     the LICENSE file header. Sonnet v6 parallel audit (L1)
-        #     flagged that the initial Wave-F coverage only handled 9
-        #     of the 19 SPDX identifiers — the 10 GPL/LGPL/AGPL
-        #     variants silently passed the signature check. Wave G
-        #     closes the coverage gap below. Unknown licenses (any SPDX
-        #     identifier NOT in this map) still fail the SPDX-set gate
-        #     above; they never reach the signature check.
+    return True, ""
 
-        def _gnu_sig(family: str, version: str, or_later: bool):
-            """Build a signature lambda for GPL/LGPL/AGPL variants.
 
-            `family` is the license family header text (e.g.
-            "gnu general public license"). `version` is the version
-            string ("version 2", "version 3", "version 2.1"). The
-            `or_later` flag distinguishes `-only` from `-or-later` —
-            "or-later" LICENSE headers cite "(at your option) any
-            later version"; "only" variants do not.
-            """
-
-            def check(t: str) -> bool:
-                tl = t.lower()
-                if family not in tl:
-                    return False
-                if version not in tl[:800]:
-                    return False
-                has_or_later = "any later version" in tl[:2000]
-                return has_or_later if or_later else not has_or_later
-
-            return check
-
-        _license_signatures: dict[str, callable] = {
-            "Proprietary": lambda t: "proprietary" in t.lower()[:400],
-            "Apache-2.0": lambda t: (
-                "apache license" in t.lower() and "version 2.0" in t.lower()[:500]
-            ),
-            "MIT": lambda t: "mit license" in t.lower()[:400],
-            "BSD-2-Clause": lambda t: (
-                "redistribution and use" in t.lower() and "bsd" in t.lower()[:400]
-            ),
-            "BSD-3-Clause": lambda t: (
-                "redistribution and use" in t.lower() and "bsd" in t.lower()[:400]
-            ),
-            "ISC": lambda t: "isc license" in t.lower()[:400],
-            "MPL-2.0": lambda t: "mozilla public license" in t.lower()[:400],
-            "Unlicense": lambda t: "unlicense" in t.lower()[:400],
-            "CC0-1.0": lambda t: "cc0" in t.lower()[:400],
-            # GPL family (4 variants)
-            "GPL-2.0-only": _gnu_sig("gnu general public license", "version 2", or_later=False),
-            "GPL-2.0-or-later": _gnu_sig("gnu general public license", "version 2", or_later=True),
-            "GPL-3.0-only": _gnu_sig("gnu general public license", "version 3", or_later=False),
-            "GPL-3.0-or-later": _gnu_sig("gnu general public license", "version 3", or_later=True),
-            # LGPL family (4 variants)
-            "LGPL-2.1-only": _gnu_sig(
-                "gnu lesser general public license", "version 2.1", or_later=False
-            ),
-            "LGPL-2.1-or-later": _gnu_sig(
-                "gnu lesser general public license", "version 2.1", or_later=True
-            ),
-            "LGPL-3.0-only": _gnu_sig(
-                "gnu lesser general public license", "version 3", or_later=False
-            ),
-            "LGPL-3.0-or-later": _gnu_sig(
-                "gnu lesser general public license", "version 3", or_later=True
-            ),
-            # AGPL family (2 variants)
-            "AGPL-3.0-only": _gnu_sig(
-                "gnu affero general public license", "version 3", or_later=False
-            ),
-            "AGPL-3.0-or-later": _gnu_sig(
-                "gnu affero general public license", "version 3", or_later=True
-            ),
-        }
-        # Invariant: every SPDX identifier in _spdx_known MUST have a
-        # signature lambda. Skipping coverage would let a future
-        # SKILL.md carry `license: GPL-3.0-only` against a proprietary
-        # LICENSE with no detection — the exact B1 class we closed.
-        _uncovered_spdx = _spdx_known - _license_signatures.keys()
-        if _uncovered_spdx:
-            return False, (
-                f"_license_signatures missing coverage for SPDX "
-                f"identifier(s) {sorted(_uncovered_spdx)} — every "
-                f"identifier in _spdx_known must have a signature "
-                f"lambda, otherwise the LICENSE-match gate silently "
-                f"skips for those licenses."
-            )
-        license_file = REPO_ROOT / "LICENSE"
-        if not license_file.exists():
-            return False, (
-                "repo-root LICENSE file missing — cannot validate SKILL.md "
-                "`license` field against the real license text"
-            )
-        license_text = license_file.read_text(encoding="utf-8")
-        # Post-Wave-G: coverage gate above guarantees sig is not None
-        # for any `license_val` that passed the SPDX-set check. We
-        # still defensively default-check to handle the hypothetical
-        # case of someone adding to `_spdx_known` without updating the
-        # signatures — though the coverage gate should fire first.
-        sig = _license_signatures[license_val]
-        if not sig(license_text):
-            return False, (
-                f"SKILL.md license {license_val!r} does not match the repo-root "
-                f"LICENSE file header; the entry doc is advertising a license "
-                f"the repo does not ship. Align SKILL.md with LICENSE or update "
-                f"both together."
-            )
-
+def _check_description(fm: dict) -> tuple[bool, str]:
     # 4. `description` field (Anthropic spec + CONTRACT §B2.5 DoD)
     #    DoD says 800-1200 chars. Lower floor matters: a too-short
     #    description ends up as a bare tagline without the "use when"
@@ -254,6 +101,10 @@ def _r_skill_md_contract() -> tuple[bool, str]:
     if not any(kw in desc_low for kw in ("do not", "not use", "avoid")):
         return False, "SKILL.md description lacks a 'do not' anti-trigger clause"
 
+    return True, ""
+
+
+def _check_body_structure(body: str) -> tuple[bool, str]:
     # 6. Body budget (lines + token estimate)
     body_lines = body.splitlines()
     if len(body_lines) > 500:
@@ -277,16 +128,22 @@ def _r_skill_md_contract() -> tuple[bool, str]:
     if missing_sections:
         return False, f"SKILL.md missing required sections: {missing_sections[:3]}"
 
+    return True, ""
+
+
+def _read_metadata(body: str) -> tuple[dict | None, str]:
     # 8. Machine-readable metadata fenced YAML
     meta_block = re.search(
         r"## Machine-readable metadata\s*\n\s*```yaml\n(.*?)\n```", body, re.DOTALL
     )
     if not meta_block:
-        return False, "SKILL.md missing fenced ```yaml block under 'Machine-readable metadata'"
+        return None, "SKILL.md missing fenced ```yaml block under 'Machine-readable metadata'"
     try:
         meta = yaml.safe_load(meta_block.group(1)) or {}
-    except Exception as exc:  # noqa: BLE001
-        return False, f"SKILL.md machine-readable metadata YAML invalid: {exc}"
+    except yaml.YAMLError as exc:
+        return None, f"SKILL.md machine-readable metadata YAML invalid: {exc}"
+    if not isinstance(meta, dict):
+        return None, "SKILL.md machine-readable metadata must be a YAML mapping"
     for required_key in (
         "hugr_skill_version",
         "spec_compat",
@@ -298,8 +155,12 @@ def _r_skill_md_contract() -> tuple[bool, str]:
         "invariants",
     ):
         if required_key not in meta:
-            return False, f"SKILL.md machine-readable metadata missing `{required_key}`"
+            return None, f"SKILL.md machine-readable metadata missing `{required_key}`"
 
+    return meta, ""
+
+
+def _read_version(meta: dict) -> tuple[str | None, str]:
     # 9. `hugr_skill_version` semver + equality with VERSION file.
     #    VERSION is the canonical pin (§B4.6 triplet). SKILL.md is the
     #    agent-facing entry doc — if they diverge, the entry doc is
@@ -310,34 +171,42 @@ def _r_skill_md_contract() -> tuple[bool, str]:
     #    `1.0.0-rc..1` (Codex v5 M2) cannot recur.
     meta_version = str(meta["hugr_skill_version"])
     if not re.fullmatch(_SEMVER_RE, meta_version):
-        return False, (
+        return None, (
             f"hugr_skill_version must be semver per semver.org "
             f"(e.g. '1.0.0' or '1.0.0-rc.1'); got {meta_version!r}"
         )
     version_file = SKILL_ROOT / "VERSION"
     if not version_file.exists():
-        return False, "VERSION file missing at skill root"
+        return None, "VERSION file missing at skill root"
     canonical_version = version_file.read_text().strip()
     if meta_version != canonical_version:
-        return False, (
+        return None, (
             f"SKILL.md hugr_skill_version ({meta_version!r}) does not match "
             f"VERSION file ({canonical_version!r}); the entry doc is "
             f"advertising a version that has not been cut"
         )
 
+    return canonical_version, ""
+
+
+def _read_catalog(meta: dict) -> tuple[dict | None, str]:
     # 10. catalog_path exists + valid JSON with expected keys
     cat = SKILL_ROOT / str(meta["catalog_path"])
     if not cat.exists():
-        return False, f"catalog_path does not exist: {cat.relative_to(SKILL_ROOT)}"
+        return None, f"catalog_path does not exist: {cat.relative_to(SKILL_ROOT)}"
     try:
         cat_data = json.loads(cat.read_text())
     except (json.JSONDecodeError, OSError) as exc:
-        return False, f"catalog_path file malformed: {exc}"
+        return None, f"catalog_path file malformed: {exc}"
     # Schema v2 adds `skills` as a required top-level key (ADR-0003).
     for k in ("schema_version", "skills", "tools", "primitives", "recipes", "counts"):
         if k not in cat_data:
-            return False, f"catalog.json missing top-level key {k!r}"
+            return None, f"catalog.json missing top-level key {k!r}"
 
+    return cat_data, ""
+
+
+def _registered_tool_names(cat_data: dict) -> set[str]:
     # 11. Every entry_tool exists in the registered MCP tool surface.
     #     The non-catalog tool surface = tier-1 meta tools +
     #     domain-tree dispatchers. Codex v5 H1 caught the earlier
@@ -380,10 +249,18 @@ def _r_skill_md_contract() -> tuple[bool, str]:
                     tree_dispatcher_names.add(m.group(1))
     known_non_catalog = tier1_meta | tree_dispatcher_names
     valid_tool_names = cat_tool_names | known_non_catalog
+    return valid_tool_names
+
+
+def _check_entry_tools(meta: dict, valid_tool_names: set[str]) -> tuple[bool, str]:
     missing_tools = [t for t in meta.get("entry_tools", []) if t not in valid_tool_names]
     if missing_tools:
         return False, (f"SKILL.md entry_tools reference unknown tools: {missing_tools[:3]}")
 
+    return True, ""
+
+
+def _read_transcripts(body: str, valid_tool_names: set[str]) -> tuple[list[str] | None, str]:
     # 12. Few-shot transcripts ≥ 3 (CONTRACT §B2.5 DoD: "≥ 3 few-shot
     #     transcripts under `## Few-shot transcripts`"). No upper bound —
     #     more transcripts = better agent grounding, not worse.
@@ -393,10 +270,10 @@ def _r_skill_md_contract() -> tuple[bool, str]:
         re.DOTALL,
     )
     if not transcripts_section:
-        return False, "SKILL.md 'Few-shot transcripts' section missing body"
+        return None, "SKILL.md 'Few-shot transcripts' section missing body"
     transcripts = re.findall(r"```[^\n]*\n(.*?)```", transcripts_section.group(1), re.DOTALL)
     if len(transcripts) < 3:
-        return False, (
+        return None, (
             f"SKILL.md must include ≥3 few-shot transcripts per CONTRACT "
             f"§B2.5 DoD; got {len(transcripts)}"
         )
@@ -410,13 +287,17 @@ def _r_skill_md_contract() -> tuple[bool, str]:
     cited = set(re.findall(r"\bfastapi_[a-zA-Z0-9_]+", transcript_body))
     unknown = sorted(cited - valid_tool_names)
     if unknown:
-        return False, (
+        return None, (
             f"SKILL.md transcripts cite unknown fastapi_* tool(s): "
             f"{unknown[:3]}. Every `fastapi_*` token in a transcript "
             f"must resolve against catalog.json or the known meta/tree "
             f"dispatcher set."
         )
 
+    return transcripts, ""
+
+
+def _check_body_rules(body: str, canonical_version: str) -> tuple[bool, str]:
     # 13. No forbidden drift heuristics (STATUS/ROADMAP territory)
     forbidden = ("benchmark score", "test count", "sprint", "Phase 4 complete")
     hits = [f for f in forbidden if f.lower() in body.lower()]
@@ -464,8 +345,44 @@ def _r_skill_md_contract() -> tuple[bool, str]:
             f"VERSION file ({canonical_version!r})"
         )
 
+    return True, ""
+
+
+def _r_skill_md_contract() -> tuple[bool, str]:
+    """Enforce every SKILL.md rule, including agreement with the actual license."""
+    fm, body, error = _read_frontmatter()
+    if fm is None or body is None:
+        return False, error
+    for check, args in (
+        (_check_frontmatter, (fm,)),
+        (check_skill_license, (fm.get("license"), REPO_ROOT / "LICENSE")),
+        (_check_description, (fm,)),
+        (_check_body_structure, (body,)),
+    ):
+        ok, message = check(*args)
+        if not ok:
+            return False, message
+    meta, error = _read_metadata(body)
+    if meta is None:
+        return False, error
+    canonical_version, error = _read_version(meta)
+    if canonical_version is None:
+        return False, error
+    cat_data, error = _read_catalog(meta)
+    if cat_data is None:
+        return False, error
+    valid_tool_names = _registered_tool_names(cat_data)
+    ok, message = _check_entry_tools(meta, valid_tool_names)
+    if not ok:
+        return False, message
+    transcripts, error = _read_transcripts(body, valid_tool_names)
+    if transcripts is None:
+        return False, error
+    ok, message = _check_body_rules(body, canonical_version)
+    if not ok:
+        return False, message
     return True, (
         f"SKILL.md v{meta['hugr_skill_version']}: "
-        f"{len(desc)}-char desc, {len(body_lines)}-line body, "
+        f"{len(fm['description'])}-char desc, {len(body.splitlines())}-line body, "
         f"{len(transcripts)} transcripts, {len(meta['entry_tools'])} entry tools"
     )

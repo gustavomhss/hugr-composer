@@ -9,6 +9,17 @@ so a reader can tell — in one glance — whether to upgrade.
 
 ---
 
+## [Unreleased]
+
+### Fixed
+
+- Restore Composer's local engine implementations with historical provenance,
+  removing the unavailable external core dependency.
+- Package the complete kit and install the Composer MCP executable from a
+  standalone checkout; validate wheel/sdist resources and real MCP operations
+  in fresh Linux environments.
+- Expose primitive and composition search under their canonical MCP names.
+
 ## [1.0.0] — 2026-06-05
 
 ### Summary

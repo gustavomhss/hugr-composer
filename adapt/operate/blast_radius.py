@@ -22,8 +22,11 @@ Example::
 from __future__ import annotations
 
 import ast
+import contextlib
 import json
+import logging
 import subprocess
+import sys
 import time
 from pathlib import Path
 
@@ -37,10 +40,10 @@ MCP_TOOL = {
 }
 
 
-
 # ---------------------------------------------------------------------------
 # Public entry point
 # ---------------------------------------------------------------------------
+
 
 def blast_radius(
     inp: ToolInput,
@@ -90,17 +93,7 @@ def blast_radius(
             execution_time_ms=_ms(start),
         )
 
-    # Build import graph (with on-disk cache for speed — INV-BR-03)
-    # Skip cache writes during dry_run to avoid modifying the project dir
-    graph = _build_import_graph(project) if inp.dry_run else _build_import_graph_cached(project)
-    reverse = _build_reverse_graph(graph)
     symbol_defs = _collect_symbol_defs(project)
-
-    # Augment graph with route → handler edges (INV-BR-05)
-    route_edges = _map_routes(project)
-    for route_file, handler_file in route_edges:
-        graph.setdefault(route_file, set()).add(handler_file)
-        reverse.setdefault(handler_file, set()).add(route_file)
 
     # Resolve seeds
     if diff_ref:
@@ -120,6 +113,14 @@ def blast_radius(
             notes=[f"[dry_run] Would analyse seeds: {seeds}"],
             execution_time_ms=_ms(start),
         )
+
+    # Importing the app can execute user code and write bytecode. Both route
+    # inspection and the graph cache belong after validation and dry-run exit.
+    graph = _build_import_graph_cached(project)
+    reverse = _build_reverse_graph(graph)
+    for route_file, handler_file in _map_routes(project):
+        graph.setdefault(route_file, set()).add(handler_file)
+        reverse.setdefault(handler_file, set()).add(route_file)
 
     # Walk reverse graph up to depth
     all_impacted: dict[str, int] = {}
@@ -181,9 +182,7 @@ def _build_import_graph_cached(project: Path) -> dict[str, set[str]]:
     py_files = sorted(project.rglob("*.py"))
 
     # Compute current mtimes
-    current_mtimes: dict[str, float] = {
-        _rel(f, project): f.stat().st_mtime for f in py_files
-    }
+    current_mtimes: dict[str, float] = {_rel(f, project): f.stat().st_mtime for f in py_files}
 
     # Try to load existing cache
     if cache_path.exists():
@@ -191,14 +190,14 @@ def _build_import_graph_cached(project: Path) -> dict[str, set[str]]:
             cached = json.loads(cache_path.read_text(encoding="utf-8"))
             if cached.get("mtimes") == current_mtimes:
                 return {k: set(v) for k, v in cached["graph"].items()}
-        except Exception:
+        except (OSError, json.JSONDecodeError, KeyError, TypeError, AttributeError):
             pass  # Cache unreadable — rebuild
 
     # Build fresh graph
     graph = _build_import_graph(project)
 
     # Persist to cache
-    try:
+    with contextlib.suppress(OSError):
         cache_path.write_text(
             json.dumps(
                 {
@@ -209,8 +208,6 @@ def _build_import_graph_cached(project: Path) -> dict[str, set[str]]:
             ),
             encoding="utf-8",
         )
-    except Exception:
-        pass  # Non-fatal: cache write failure just means next run rebuilds
 
     return graph
 
@@ -250,14 +247,18 @@ def _map_routes(project: Path) -> list[tuple[str, str]]:
         "    print(json.dumps([]))\n"
     )
     try:
-        out = subprocess.check_output(
-            ["python", "-c", script],
-            cwd=str(project),
-            stderr=subprocess.DEVNULL,
-            timeout=15,
-        ).decode().strip()
+        out = (
+            subprocess.check_output(
+                [sys.executable, "-B", "-c", script],
+                cwd=str(project),
+                stderr=subprocess.DEVNULL,
+                timeout=15,
+            )
+            .decode()
+            .strip()
+        )
         handler_abs_paths: list[str] = json.loads(out)
-    except Exception:
+    except (OSError, subprocess.SubprocessError, UnicodeError, json.JSONDecodeError):
         return []
 
     edges: list[tuple[str, str]] = []
@@ -266,7 +267,10 @@ def _map_routes(project: Path) -> list[tuple[str, str]]:
     for abs_path in handler_abs_paths:
         try:
             handler_rel = _rel(Path(abs_path), project)
-        except Exception:
+        except TypeError:
+            logging.getLogger(__name__).debug(
+                "Ignoring an invalid route source path", exc_info=True
+            )
             continue
         edges.append((routes_rel, handler_rel))
     return edges
@@ -344,9 +348,7 @@ def _collect_symbol_defs(project: Path) -> dict[str, str]:
     return defs
 
 
-def _symbols_from_diff(
-    project: Path, diff_ref: str, symbol_defs: dict[str, str]
-) -> list[str]:
+def _symbols_from_diff(project: Path, diff_ref: str, symbol_defs: dict[str, str]) -> list[str]:
     """Return changed symbols from ``git diff diff_ref``.
 
     Args:
@@ -364,7 +366,7 @@ def _symbols_from_diff(
             stderr=subprocess.DEVNULL,
             timeout=10,
         ).decode()
-    except Exception:
+    except (OSError, subprocess.SubprocessError, UnicodeError):
         return []
     changed: list[str] = []
     for line in out.splitlines():
@@ -377,6 +379,7 @@ def _symbols_from_diff(
 # ---------------------------------------------------------------------------
 # BFS traversal
 # ---------------------------------------------------------------------------
+
 
 def _bfs(
     seed: str,
@@ -412,6 +415,7 @@ def _bfs(
 # Rendering
 # ---------------------------------------------------------------------------
 
+
 def _render_report(
     seeds: list[str],
     production: dict[str, int],
@@ -431,9 +435,8 @@ def _render_report(
     """
     if fmt == "json":
         import json
-        return json.dumps(
-            {"seeds": seeds, "production": production, "tests": tests}, indent=2
-        )
+
+        return json.dumps({"seeds": seeds, "production": production, "tests": tests}, indent=2)
     if fmt == "dot":
         lines = ["digraph blast_radius {"]
         for node in {**production, **tests}:
@@ -469,6 +472,7 @@ def _render_report(
 # ---------------------------------------------------------------------------
 # Utilities
 # ---------------------------------------------------------------------------
+
 
 def _rel(path: Path, project: Path) -> str:
     """Return path relative to project as a string, with forward slashes."""

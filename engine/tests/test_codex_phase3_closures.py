@@ -22,8 +22,8 @@ outside their frozen partitions and were deferred to this PR-G:
   hygiene rule keeps root governance docs canonical.
 * C4 F-004 — ``install.sh`` printed a tool decomposition whose labels
   contradicted the catalog, and pointed at a missing skill ``README.md``.
-  Fixed by reconciling the decomposition to the catalog truth and
-  shipping ``skills/SKILL-001-fastapi-production/README.md``.
+  The standalone installer now prints the installed MCP command and directs
+  users to ``fastapi_meta_home`` for the catalog's live surface counts.
 * C4 F-005 — ``scripts/checks/md_location.py`` exempted privileged
   basenames (``CHANGELOG.md``, ``CLAUDE.md``, ``CONTRIBUTING.md``,
   ``LICENSE.md``) at ANY depth, letting stray narrative markdown be
@@ -237,7 +237,7 @@ def test_c2_f007_md_location_keeps_root_governance_canonical() -> None:
     """
     md = _load_md_location()
     # The convention basenames remain allowed at the repo root (not forced into docs/).
-    assert md._is_violation("CONTRIBUTING.md") is False
+    assert md._is_violation("CONTRIBUTING.md") is False  # noqa: SLF001 - test policy predicate
     # Root governance docs are recognised as canonical at the repo root.
     assert {"CONTRACT.md", "ROADMAP.md", "STATUS.md"} <= md.ROOT_GOV, (
         "md_location.ROOT_GOV must recognise root governance docs as canonical "
@@ -246,53 +246,54 @@ def test_c2_f007_md_location_keeps_root_governance_canonical() -> None:
 
 
 # ---------------------------------------------------------------------------
-# C4 F-004 — install.sh banner + skill README
+# C4 F-004 — install.sh client configuration + live catalog counts
 # ---------------------------------------------------------------------------
 
 
-def test_c4_f004_install_sh_decomposition_sums_to_catalog_total() -> None:
-    """The install banner's per-bucket breakdown must add up to catalog.json's
-    `tools_total` (202). Pre-fix the labels were `100 + 27 + 56 + 7 + 9 + 2`
-    which sums to 201 but mislabels each bucket against the catalog truth.
-    The 202nd tool is add_read_model_projection (CQRS read-model, crud_data slice).
-    """
-    install_sh = (REPO_ROOT / "install.sh").read_text(encoding="utf-8")
-    # Find all "N slice/macro/dispatcher/…" numbers in the banner block.
-    banner = install_sh
-    # Extract the "(... + ... + ... + ... + ...)" tuple near "MCP tools".
-    m = re.search(r"MCP tools\${c_reset}\s*\(([^)]+)\)", banner)
-    assert m is not None, "Could not locate the MCP tools decomposition tuple"
-    nums = [int(n) for n in re.findall(r"\b(\d+)\b", m.group(1))]
-    assert sum(nums) == 202, (
-        f"install.sh banner decomposition {nums} sums to {sum(nums)}, "
-        "not 202 (catalog.json tools_total). F-004 drift."
-    )
-    # And the banner must point at files that actually exist post-install.
-    # The skill README is the F-004 hot point.
-    assert (SKILL_ROOT / "README.md").exists(), (
-        "skills/SKILL-001-fastapi-production/README.md must exist — "
-        "install.sh advertises it as a doc target. F-004 unfixed."
-    )
-    # And install.sh must reference the new doc targets.
-    assert "STATUS.md" in install_sh, (
-        "install.sh banner should point at STATUS.md (release/freeze info)."
-    )
+def test_c4_f004_install_sh_prints_the_installed_mcp_command(tmp_path: Path) -> None:
+    """The install announcement points to the installed CLI and live discovery.
 
-
-def test_c4_f004_catalog_total_remains_202() -> None:
-    """Lock the canonical catalog total the banner is reconciled against.
-
-    If catalog.json moves off 202, the install.sh banner must be re-cut.
+    The former hardcoded breakdown became stale when the catalog grew. Execute
+    the announcement itself without repeating package installation or relying
+    on an already configured client.
     """
     import json
+
+    install_sh = (REPO_ROOT / "install.sh").read_text(encoding="utf-8")
+    announcement = re.search(r"<<'PY'\n(.*?)\nPY(?:\n|$)", install_sh, flags=re.DOTALL)
+    assert announcement is not None, (
+        "The installer must provide a concrete MCP client configuration"
+    )
+    command = tmp_path / "installed environment" / "bin" / "hugr-composer"
+    output = subprocess.run(
+        [sys.executable, "-", str(command)],
+        input=announcement.group(1),
+        cwd=tmp_path,
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    config, _ = json.JSONDecoder().raw_decode(output.stdout[output.stdout.index("{") :])
+    assert config == {"mcpServers": {"hugr-composer": {"command": str(command), "args": []}}}
+    assert "fastapi_meta_home" in output.stdout
+
+
+def test_c4_f004_home_counts_match_the_complete_published_catalog() -> None:
+    """The installer points users at home; its totals must match real entries."""
+    import json
+
+    from mcp_tools.tier1 import fastapi_meta_home
 
     catalog = json.loads(
         (SKILL_ROOT / "engine" / "index" / "catalog.json").read_text(encoding="utf-8")
     )
-    assert catalog["counts"]["tools_total"] == 202, (
-        f"Catalog tools_total = {catalog['counts']['tools_total']} ≠ 202. "
-        "Update install.sh banner + re-sum the decomposition."
-    )
+    tool_names = {tool["name"] for tool in catalog["tools"]}
+    total = catalog["counts"]["tools_total"]
+    assert total == len(catalog["tools"]) == len(tool_names)
+    assert total >= 207, "The published installation surface must not lose existing tools"
+    home = fastapi_meta_home()
+    assert home["ok"] is True
+    assert home["result"]["counts"]["tools_total"] == total
 
 
 # ---------------------------------------------------------------------------
@@ -305,7 +306,8 @@ def _load_md_location():
         "_md_location_test_mod",
         REPO_ROOT / "scripts" / "checks" / "md_location.py",
     )
-    assert spec is not None and spec.loader is not None
+    assert spec is not None
+    assert spec.loader is not None
     mod = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(mod)
     return mod
@@ -320,17 +322,22 @@ def test_c4_f005_root_only_basename_smuggle_rejected() -> None:
     """
     md = _load_md_location()
     smuggle = "skills/SKILL-001-fastapi-production/engine/CHANGELOG.md"
-    assert md._is_violation(smuggle) is True, (
+    assert md._is_violation(smuggle) is True, (  # noqa: SLF001 - test policy predicate
         f"`{smuggle}` should be flagged after F-005 closure — "
         "ROOT_ONLY_BASENAMES (CHANGELOG/CONTRIBUTING/LICENSE/CLAUDE) "
         "must not pass at any depth except repo root."
     )
     # CLAUDE.md is the highest-impact one (memory smuggle).
-    assert md._is_violation("adapt/extend/api_design/CLAUDE.md") is True
+    assert md._is_violation("adapt/extend/api_design/CLAUDE.md") is True  # noqa: SLF001
     # CONTRIBUTING.md the F-007 hot path.
-    assert md._is_violation("skills/SKILL-001-fastapi-production/CONTRIBUTING.md") is True
+    assert (
+        md._is_violation(  # noqa: SLF001 - test policy predicate
+            "skills/SKILL-001-fastapi-production/CONTRIBUTING.md"
+        )
+        is True
+    )
     # LICENSE.md likewise.
-    assert md._is_violation("engine/promotion/LICENSE.md") is True
+    assert md._is_violation("engine/promotion/LICENSE.md") is True  # noqa: SLF001
 
 
 def test_c4_f005_root_only_basenames_still_allowed_at_root() -> None:
@@ -340,7 +347,9 @@ def test_c4_f005_root_only_basenames_still_allowed_at_root() -> None:
     """
     md = _load_md_location()
     for fname in ("CHANGELOG.md", "CONTRIBUTING.md", "LICENSE.md", "CLAUDE.md"):
-        assert md._is_violation(fname) is False, f"`{fname}` at repo root must remain allowed."
+        assert md._is_violation(fname) is False, (  # noqa: SLF001 - test policy predicate
+            f"`{fname}` at repo root must remain allowed."
+        )
 
 
 def test_c4_f005_package_basenames_still_allowed_at_depth() -> None:
@@ -356,7 +365,7 @@ def test_c4_f005_package_basenames_still_allowed_at_depth() -> None:
         "skills/SKILL-001-fastapi-production/SKILL.md",
         "skills/SKILL-001-fastapi-production/LLM.md",
     ):
-        assert md._is_violation(path) is False, (
+        assert md._is_violation(path) is False, (  # noqa: SLF001 - test policy predicate
             f"`{path}` should remain allowed (package-level convention)."
         )
 
@@ -405,4 +414,3 @@ def test_c4_f005_repo_wide_scan_passes_after_grandfathering() -> None:
 )
 def test_contract_check_all_green() -> None:
     """Documented skip — kept as a marker so a future env-fix can flip it on."""
-    pass
